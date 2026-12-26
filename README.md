@@ -4,11 +4,11 @@
 
 Cloud DOT 是一个面向 Codex 的手机远程协作插件。项目目标是让你离开电脑后，仍能用手机浏览器继续已有对话、查看进度和确认操作。任务始终在你自己的电脑上执行。
 
-**当前版本 1.12.1 只提供安装验证和插件说明。** 手机配对、消息转发、远程审批和后台连接尚未实现。此版本不启动后台服务，也不需要你输入 API Key。
+**1.12.2 提供本地连接检查和对话唤醒自检。** 手机配对、跨网收发和远程审批尚未开放。插件不监听公网端口，不需要你向它提供模型密钥。
 
 ## 安装
 
-在已安装 Codex CLI 的电脑上运行以下命令，添加本项目的插件源并安装 Cloud DOT。
+电脑需能运行 `codex` 和 `node` 命令（Node.js 18 或更新版本）。连接器随插件提供，无需安装单独的 Cloud DOT 应用或第三方 npm 包。
 
 ```sh
 codex plugin marketplace add JamAnNa/codex-cloud-dot --ref main
@@ -16,19 +16,34 @@ codex plugin add cloud-dot@jamanna-cloud-dot
 codex plugin list --marketplace jamanna-cloud-dot --json
 ```
 
-在返回的 `installed` 列表中找到 `cloud-dot@jamanna-cloud-dot`，确认 `enabled` 为 `true`。新建一个 Codex 对话，输入「介绍 Cloud DOT 当前版本支持的功能」。插件说明会列出已实现的功能和仍在开发的部分。
+在返回的 `installed` 列表中找到 `cloud-dot@jamanna-cloud-dot`，确认 `enabled` 为 `true`。
+
+## 在 Codex 里试用
+
+1. 打开一个已保存的本地对话，发送「检查 Cloud DOT 的连接状态」。这一步只检查连接器、本机服务和当前对话上下文。
+2. 如果本机服务可用，发送「用 Cloud DOT 给当前对话发一条唤醒自检消息」。这个操作会额外触发一次模型请求，使用当前对话的额度。
+3. 插件约两秒后尝试投递固定消息。只有当前对话出现新一轮回复，且回复中的自检码与本次一致，才说明唤醒成功。
+
+**电脑开机并不代表本机服务可用。** 可用 `codex app-server daemon version` 检查本机服务。服务未运行时，自检会停止且不入队。请确认正在使用的 Codex 支持共享后台服务，并在已接入该服务的对话中测试。插件不会替你切换或重启现有会话。
+
+已入队却没有回复时，先检查队列和对话记录，避免重复扣费。自检只传固定短句和随机码，不接受指定其他对话或自定义消息。普通状态查询不会发送自检消息。
+
+同一连接器进程在提交结束后保留 10 分钟的内存回执。同一对话、同一请求编号的重试会返回原回执。进程退出后记录即丢失，重新发起一次新的测试会使用新的请求编号。
 
 ## 本地验证
 
-在仓库根目录运行以下命令。验证脚本只依赖 Python 3.10 及以上版本和本机 Codex CLI。
+在仓库根目录运行以下命令。开发验证另需 Python 3.10 或更新版本。最后一项针对 Windows，使用 PowerShell 7.4 或更新版本。
 
 ```sh
+node --test --test-concurrency=1 tests/connector.test.mjs
 python scripts/verify.py
+python scripts/verify_threads.py
+python scripts/verify_sync.py --idle-seconds 65
 ```
 
-脚本使用临时 Codex 目录安装当前工作树中的插件，检查插件清单、许可证和运行时加载结果。它不会修改日常使用的 Codex 配置，也不会发起模型请求。
+验证脚本使用临时 Codex 目录和合成对话。对话测试通过本机回环地址上的模拟模型返回固定回复，不使用真实账户或付费模型。
 
-下一阶段的验证范围见[连接与对话验证计划](docs/verification.md)。
+详见[验证记录与适用范围](docs/verification.md)。
 
 ## 许可
 

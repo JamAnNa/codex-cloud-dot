@@ -1,119 +1,86 @@
-"""Test the plugin with the installed Codex CLI and a temporary Codex home."""
+"""Install the plugin, check its discovery, then call it through a real Codex thread."""
 
-import json
-import os
-from pathlib import Path
-from queue import Empty, Queue
-import shutil
-import subprocess
-from tempfile import TemporaryDirectory
-from threading import Thread
+import argparse
+from datetime import datetime, timezone
+from time import monotonic, sleep
 
-ROOT = Path(__file__).resolve().parents[1]
-CATALOG = ROOT / ".agents/plugins/marketplace.json"
-PLUGIN = ROOT / "plugins/cloud-dot"
-MARKET = "jamanna-cloud-dot"
-PLUGIN_ID = f"cloud-dot@{MARKET}"
-SKILL = "cloud-dot:cloud-dot-info"
+from fixture import (CATALOG, MANIFEST, PLUGIN, PLUGIN_ID, ROOT, SKILL, VERSION,
+                     app_server, check, install)
 
 
-def check(condition, message):
-    if not condition:
-        raise RuntimeError(message)
+def check_runtime(client):
+    plugin = client.request("plugin/read", marketplacePath=str(CATALOG),
+                            pluginName="cloud-dot")["plugin"]
+    summary = plugin["summary"]
+    check(summary["id"] == PLUGIN_ID and summary["installed"] and summary["enabled"],
+          "Cloud DOT is not active")
+    check("cloud_dot" in plugin["mcpServers"], "Codex did not discover the stdio server")
+    rows = client.request("skills/list", cwds=[client.workspace], forceReload=True)["data"]
+    check(any(skill.get("pluginId") == PLUGIN_ID and skill["name"] == SKILL
+              and skill["enabled"] for row in rows for skill in row["skills"]),
+          "Codex did not load the Cloud DOT skill")
 
 
-def check_runtime(command, options, home, version):
-    # Only read plugin and skill metadata. No conversation or model call is needed.
-    with subprocess.Popen(
-        [*command, "app-server", "--listen", "stdio://"],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, **options
-    ) as server:
-        replies = Queue()
+def status(client, thread):
+    reply = client.request("mcpServer/tool/call", server="cloud_dot", threadId=thread,
+                           tool="cloud_dot_status", arguments={})
+    check(not reply.get("isError"), "Status tool failed")
+    data = reply["structuredContent"]
+    check(data["version"] == VERSION and data["connector"] == "ready",
+          "Unexpected version or connector state")
+    check(data["mobilePairing"] == "not_implemented", "Unexpected pairing claim")
+    check(data["threadContext"] and data["localHost"] == "unavailable",
+          "Expected an isolated stdio thread without a shared local host")
+    return data
 
-        def read_replies():
-            for line in server.stdout:
-                replies.put(line)
-            replies.put(None)
 
-        reader = Thread(target=read_replies, daemon=True)
-        reader.start()
-
-        def request(method, params, request_id=None):
-            message = {"jsonrpc": "2.0", "method": method, "params": params}
-            if request_id is not None:
-                message["id"] = request_id
-            server.stdin.write(json.dumps(message) + "\n")
-            server.stdin.flush()
-            if request_id is None:
-                return
-            while True:
-                try:
-                    line = replies.get(timeout=15)
-                except Empty as error:
-                    raise RuntimeError(f"Codex timed out during {method}") from error
-                check(line is not None, f"Codex stopped during {method}")
-                reply = json.loads(line)
-                if reply.get("id") == request_id:
-                    check("error" not in reply, f"Codex rejected {method}")
-                    return reply["result"]
-
-        try:
-            hello = request("initialize", {
-                "clientInfo": {"name": "cloud_dot_check", "version": version}
-            }, 1)
-            check(Path(hello["codexHome"]).samefile(home), "Unexpected Codex home")
-            request("initialized", {})
-            plugin = request("plugin/read", {
-                "marketplacePath": str(CATALOG), "pluginName": "cloud-dot"
-            }, 2)["plugin"]
-            summary = plugin["summary"]
-            check(summary["id"] == PLUGIN_ID and summary["installed"] and summary["enabled"],
-                  "Cloud DOT is not active")
-            rows = request("skills/list", {"cwds": [str(home)], "forceReload": True}, 3)["data"]
-            check(any(skill.get("pluginId") == PLUGIN_ID and skill["name"] == SKILL
-                      and skill["enabled"] for row in rows for skill in row["skills"]),
-                  "Codex did not load the Cloud DOT skill")
-        finally:
-            server.stdin.close()
-            try:
-                server.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                server.kill()
-                server.wait()
-            reader.join(timeout=2)
+def check_lifecycle(client, idle, label):
+    check_runtime(client)
+    opening = datetime.now(timezone.utc)
+    thread = client.new_thread()
+    # Do not list or call tools during this interval: listing can itself trigger startup.
+    sleep(1)
+    calling = datetime.now(timezone.utc)
+    first = status(client, thread)
+    started = datetime.fromisoformat(first["startedAt"].replace("Z", "+00:00"))
+    if started < opening:
+        observed = "before thread"
+    elif started < calling:
+        observed = "after thread, before first call"
+    else:
+        observed = "on first call"
+    print(f"{label}: process started {observed}", flush=True)
+    offline = client.request("mcpServer/tool/call", server="cloud_dot", threadId=thread,
+                             tool="cloud_dot_wake_test",
+                             arguments={"confirm": True, "requestId": first["nextRequestId"]})
+    check(offline.get("isError") and status(client, thread)["wakeTest"] is None,
+          "The offline check must not schedule a wake")
+    if idle:
+        before = monotonic()
+        sleep(idle)
+        second = status(client, thread)
+        check(first["startedAt"] == second["startedAt"], "Connector restarted during idle")
+        check(second["uptimeSeconds"] - first["uptimeSeconds"] >= idle - 1,
+              "Uptime did not advance")
+        print(f"Same connector responded after {monotonic() - before:.1f}s idle", flush=True)
 
 
 def main():
-    executable = shutil.which("codex")
-    check(executable, "Install the Codex CLI and ensure codex is on PATH")
-    manifest = json.loads((PLUGIN / "plugin.json").read_bytes())
-    check(manifest["license"] == "LicenseRef-MITNC-1.0", "Unexpected license identifier")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--idle-seconds", type=int, default=2)
+    args = parser.parse_args()
+    if args.idle_seconds < 0:
+        parser.error("Idle time must be non-negative")
+    check(MANIFEST["license"] == "LicenseRef-MITNC-1.0", "Unexpected license identifier")
     license_text = (ROOT / "LICENSE").read_bytes()
     check(license_text.startswith(b"MIT + NO CLAUDE License (MITNC-1.0)")
           and license_text == (PLUGIN / "LICENSE").read_bytes(), "License mismatch")
-    command = [executable, "--no-daemon"]
-    with TemporaryDirectory(prefix="cloud-dot-check-") as folder:
-        home = Path(folder).resolve()
-        options = dict(cwd=home, env={**os.environ, "CODEX_HOME": str(home)}, encoding="utf-8")
-
-        def cli(*args):
-            return json.loads(subprocess.check_output(
-                [*command, "plugin", *args, "--json"], timeout=30, **options
-            ))
-
-        added = cli("marketplace", "add", str(ROOT))
-        check(added["marketplaceName"] == MARKET, "Unexpected marketplace name")
-        result = cli("add", PLUGIN_ID)
-        check(result["pluginId"] == PLUGIN_ID and result["version"] == manifest["version"],
-              "Installed plugin does not match the local manifest")
-        installed = Path(result["installedPath"]).resolve()
-        check(installed.is_relative_to(home), "Unexpected plugin install path")
-        for path in PLUGIN.rglob("*"):
-            if path.is_file():
-                check((installed / path.relative_to(PLUGIN)).read_bytes() == path.read_bytes(),
-                      f"Installed file differs from source: {path.name}")
-        check_runtime(command, options, home, manifest["version"])
-        print(f"{PLUGIN_ID} {manifest['version']} OK (installation, license, runtime, skill)")
+    with install() as setup:
+        with app_server(*setup) as client:
+            check_lifecycle(client, args.idle_seconds, "Clean install")
+        with app_server(*setup) as client:
+            check_lifecycle(client, 0, "Restart with existing profile")
+    print(f"{PLUGIN_ID} {VERSION} OK (installation, license, runtime, skill, MCP)")
 
 
 if __name__ == "__main__":

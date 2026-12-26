@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "cloud-dot",
-  "version": "1.12.1",
-  "description": "Cloud DOT 是面向 Codex 的手机远程协作插件。当前为初始化版，仅提供插件说明。",
+  "version": "1.12.2",
+  "description": "检查本地连接器，在当前对话中验证空闲唤醒。手机配对尚未开放。",
   "author": {
     "name": "JamAnNa"
   },
@@ -13,8 +13,8 @@
     "com.openai": {
       "interface": {
         "displayName": "Cloud DOT",
-        "shortDescription": "了解 Cloud DOT 的当前功能和开发进度",
-        "defaultPrompt": ["介绍 Cloud DOT 当前版本支持的功能。"]
+        "shortDescription": "检查本机连接器与 Codex 对话唤醒能力",
+        "defaultPrompt": ["检查 Cloud DOT 的连接状态。"]
       }
     }
   }
