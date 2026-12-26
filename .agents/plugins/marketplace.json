@@ -1,0 +1,17 @@
+{
+  "name": "jamanna-cloud-dot",
+  "plugins": [
+    {
+      "name": "cloud-dot",
+      "source": {
+        "source": "local",
+        "path": "./plugins/cloud-dot"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
