@@ -2,16 +2,18 @@
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { checkHost, existingCheck, lastCheck, scheduleCheck, stopChecks, validId } from './wake.mjs';
+import { createHost } from './host.mjs';
+import { existingCheck, lastCheck, scheduleCheck, stopChecks, validId } from './wake.mjs';
 
 const { name, version } = JSON.parse(readFileSync(new URL('./plugin.json', import.meta.url), 'utf8'));
 const protocols = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const startedAt = new Date().toISOString();
+const host = createHost();
 const tool = {
   name: 'cloud_dot_status',
-  description: '检查当前 Codex 进程能否与本地 Cloud DOT 连接器通信。不会配对设备、访问对话或发送网络请求。',
+  description: '检查本地 Cloud DOT 连接器。共享服务离线时尝试启动本机 Codex 服务，不发送自检消息。',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-  annotations: { readOnlyHint: true, openWorldHint: false, idempotentHint: true }
+  annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true }
 };
 
 const wakeTest = {
@@ -35,7 +37,7 @@ async function status(thread) {
     startedAt,
     uptimeSeconds: Math.floor(process.uptime()),
     threadContext: Boolean(thread),
-    localHost: await checkHost(),
+    localHost: await host.ensure(),
     wakeTest: lastCheck(thread),
     nextRequestId: randomUUID(),
     mobilePairing: 'not_implemented'
@@ -56,7 +58,10 @@ async function handle(message) {
   const ok = result => ({ jsonrpc: '2.0', id, result });
   if (jsonrpc !== '2.0' || typeof method !== 'string') return error(-32600, 'Invalid request');
   if (id === undefined) {
-    if (method === 'notifications/initialized' && phase === 'starting') phase = 'ready';
+    if (method === 'notifications/initialized' && phase === 'starting') {
+      phase = 'ready';
+      void host.ensure();
+    }
     return;
   }
   if (typeof id !== 'string' && !Number.isInteger(id)) return error(-32600, 'Invalid request id');
@@ -88,17 +93,24 @@ async function handle(message) {
   if (!thread) return ok({ isError: true, content: [{ type: 'text', text: 'Codex 未提供当前对话 ID。未发送消息，请在已保存的本地对话中重试。' }] });
   const previous = existingCheck(thread, args.requestId);
   if (previous) return ok(resultContent(previous));
-  const host = await checkHost();
-  if (host !== 'ready') {
-    const text = host === 'cli_missing'
+  const state = await host.ensure();
+  if (state !== 'ready') {
+    const text = state === 'cli_missing'
       ? '未找到 Codex CLI，未发送消息。请确认电脑上的 codex 命令可用，再开启新对话测试。'
-      : '无法连接 Codex 本机服务，未发送消息。请先确认本机后台服务已启动，并在连接该服务的对话中重试。';
+      : '共享服务尚未就绪，未发送消息。请检查 Codex CLI 版本和当前用户的配置目录权限，然后重新检查 Cloud DOT 状态。';
     return ok({ isError: true, content: [{ type: 'text', text }] });
   }
   return ok(resultContent(scheduleCheck(thread, args.requestId)));
 }
 
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
+function shutdown() {
+  stopChecks();
+  host.close();
+}
+process.once('exit', shutdown);
+for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => process.exit(0));
+lines.once('close', shutdown);
 for await (const line of lines) {
   let response;
   try {
@@ -108,4 +120,4 @@ for await (const line of lines) {
   }
   if (response) process.stdout.write(JSON.stringify(response) + '\n');
 }
-stopChecks();
+shutdown();

@@ -4,9 +4,8 @@ import argparse
 import os
 import shutil
 import subprocess
-from time import monotonic, sleep
 
-from fixture import ROOT, check, install
+from fixture import ROOT, app_server, check, host_running, install, wait_host
 from verify_threads import synthetic_provider
 
 # Give only the current account access to a NEW socket directory in the temporary profile.
@@ -45,25 +44,21 @@ def main():
 
     with synthetic_provider(pause_third=False) as (port, _, _), install(
         port, private_home=create_profile
-    ) as (cmd, opts, home):
+    ) as setup:
+        _, opts, home = setup
         sock = home / "app-server-control" / "app-server-control.sock"
-        check(len(os.fsencode(sock)) < 108, "Use a shorter Windows TEMP path for the test socket")
-        with subprocess.Popen([*cmd, "app-server", "--listen", "unix://"],
-                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, **opts) as host:
-            try:
-                deadline = monotonic() + 10
-                while not sock.exists():
-                    check(host.poll() is None and monotonic() < deadline, "Test socket unavailable")
-                    sleep(0.05)
-                env = {**opts["env"], "DOT_TEST_SOCKET": str(sock),
-                       "DOT_IDLE_SECONDS": str(args.idle_seconds),
-                       "DOT_TEST_SOURCE": str(ROOT / "tests/SyncTest.cs")}
-                subprocess.run([*ps, TEST], env=env, cwd=opts["cwd"],
-                               timeout=35 + args.idle_seconds, check=True)
-            finally:
-                if host.poll() is None:
-                    host.terminate()
-                    host.wait(timeout=5)
+        check(not host_running(setup), "Unexpected pre-existing service")
+        with app_server(*setup) as desktop:
+            desktop.new_thread()
+            wait_host(setup, True)
+            print("Shared service started by the plugin without a tool call", flush=True)
+            env = {**opts["env"], "DOT_TEST_SOCKET": str(sock),
+                   "DOT_IDLE_SECONDS": str(args.idle_seconds),
+                   "DOT_TEST_SOURCE": str(ROOT / "tests/SyncTest.cs")}
+            subprocess.run([*ps, TEST], env=env, cwd=opts["cwd"],
+                           timeout=35 + args.idle_seconds, check=True)
+            check(host_running(setup), "Client disconnect stopped the shared service")
+        wait_host(setup, False)
 
 
 if __name__ == "__main__":

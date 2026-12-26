@@ -9,7 +9,7 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
-from time import monotonic
+from time import monotonic, sleep
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / ".agents/plugins/marketplace.json"
@@ -32,13 +32,15 @@ def install(port=None, *, private_home=None):
     executable = shutil.which("codex")
     check(executable, "Install Codex CLI and put codex on PATH")
     check(shutil.which("node"), "Install Node.js 18+ and put node on PATH")
-    with TemporaryDirectory(prefix="cd-" if private_home else "cloud-dot-check-") as folder:
+    with TemporaryDirectory(prefix="cd-") as folder:
         root = Path(folder).resolve()
         home, workspace = root / ".codex", root / "fixture"
         if private_home:
             private_home(home)
         else:
-            home.mkdir()
+            home.mkdir(mode=0o700)
+        check(len(os.fsencode(home / "app-server-control/app-server-control.sock")) < 108,
+              "Use a shorter temporary directory for the local socket.")
         workspace.mkdir()
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith(
             ("CODEX_", "OPENAI_", "CHATGPT_", "ANTHROPIC_"))}
@@ -70,6 +72,26 @@ def install(port=None, *, private_home=None):
                 check((installed / path.relative_to(PLUGIN)).read_bytes() == path.read_bytes(),
                       f"Installed file differs from source: {path.name}")
         yield command, options, home
+
+
+def host_running(setup):
+    cmd, options, home = setup
+    result = subprocess.run([cmd[0], "app-server", "daemon", "version"], **options,
+                            capture_output=True, timeout=5)
+    if result.returncode:
+        check("failed to connect to" in result.stderr.lower()
+              and str(home) in result.stderr, "Could not check the isolated socket")
+        return False
+    info = json.loads(result.stdout)
+    check(Path(info["socketPath"]).is_relative_to(home), "Unexpected socket outside profile")
+    return info["status"] == "running"
+
+
+def wait_host(setup, expected):
+    deadline = monotonic() + 10
+    while host_running(setup) != expected:
+        check(monotonic() < deadline, "Shared service did not reach expected state")
+        sleep(0.1)
 
 
 class Client:

@@ -2,8 +2,7 @@
 // a server, a command or free-form content. Only an explicit test schedules a wake.
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { checkHost, command, localOptions } from './host.mjs';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const checks = new Map();
@@ -11,15 +10,6 @@ const checks = new Map();
 // return the original receipt even after the CLI has finished submitting it.
 const receipts = new Map();
 const waitMs = 2000;
-const command = process.platform === 'win32' ? 'codex.exe' : 'codex';
-// Stdio children may not inherit CODEX_HOME. Pin both CLI operations to the
-// same documented profile instead of allowing Windows to select a different home.
-const localOptions = {
-  windowsHide: true,
-  shell: false,
-  maxBuffer: 64 * 1024,
-  env: { ...process.env, CODEX_HOME: process.env.CODEX_HOME || join(homedir(), '.codex') }
-};
 
 export function validId(id) {
   return typeof id === 'string' && uuid.test(id);
@@ -45,21 +35,6 @@ export function existingCheck(thread, requestId) {
     return receipt(active);
   }
   return null;
-}
-
-export function checkHost() {
-  // Do not start a daemon or persist an offline message. Return no local paths.
-  return new Promise(resolve => {
-    execFile(command, ['app-server', 'daemon', 'version'], { ...localOptions, timeout: 5000 },
-      (error, output) => {
-        if (error) return resolve(error.code === 'ENOENT' ? 'cli_missing' : 'unavailable');
-        try {
-          resolve(JSON.parse(output).status === 'running' ? 'ready' : 'unavailable');
-        } catch {
-          resolve('unavailable');
-        }
-      });
-  });
 }
 
 function finish(thread, check, state) {

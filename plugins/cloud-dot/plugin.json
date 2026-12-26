@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "cloud-dot",
-  "version": "1.12.2",
-  "description": "检查本地连接器，在当前对话中验证空闲唤醒。手机配对尚未开放。",
+  "version": "1.12.3",
+  "description": "连接器加载时自动启动或复用本机 Codex 共享服务，支持对话唤醒自检。手机配对尚未开放。",
   "author": {
     "name": "JamAnNa"
   },

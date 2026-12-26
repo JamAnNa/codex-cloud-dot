@@ -5,8 +5,8 @@ description: 在用户询问 Cloud DOT 的用途、连接状态、配对或唤�
 
 用户问连接状态时，调用本插件的 `cloud_dot_status`，不传参数。用用户的语言简短回答。
 
-- `connector=ready` 表示本地连接器已响应。检查本身可能触发启动，不能据此断言它随电脑启动或曾持续在线。
-- `localHost=ready` 且 `threadContext=true` 时，可以试发自检消息。若缺少对话上下文，请在已保存的本地对话中重试。若 `localHost=unavailable`，请先检查 Codex 本机后台服务以及当前对话是否连接该服务。
+- `connector=ready` 表示本地连接器已响应。连接器加载时会自动复用或启动本机共享服务，检查状态时也会尝试恢复。不要据此断言它随电脑开机启动、曾持续在线或已连接手机。
+- `localHost=ready` 且 `threadContext=true` 时，有条件试发自检消息。若缺少对话上下文，请在已保存的本地对话中重试。若 `localHost=unavailable`，说明本次未确认服务就绪，请先确认 CLI 支持本机套接字且当前用户可访问 Codex 配置目录，然后重新检查状态。若 `localHost=cli_missing`，请确认本机能运行 codex 命令后新开对话。
 - 工具不可用或调用失败时，明确说本次无法确认状态。请用户先确认插件已启用、Node.js 可用，再打开新对话重试。不要通过其他途径模拟成功。
 - 手机配对、消息收发和远程审批尚未开放。本地检查成功不代表手机已经连接。
 
