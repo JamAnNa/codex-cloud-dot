@@ -12,12 +12,14 @@ PROBE = r"""
 import {setTimeout as wait} from 'node:timers/promises';
 import {relative} from 'node:path';
 const {startPairing}=await import(process.env.DOT_PAIRING);
-const {sendTurn}=await import(process.env.DOT_CLIENT);
+const {createCatalog}=await import(process.env.DOT_CLIENT);
+const {deviceStore}=await import(process.env.DOT_STORE);
 const {createPhone}=await import(process.env.DOT_PHONE);
 const {default:WS}=await import(process.env.DOT_WS);
 const origin='https://dot.edai.work';
 const thread=process.env.DOT_THREAD;
-const pc=await startPairing(thread,{deliver:sendTurn});
+const store=deviceStore(process.env.CODEX_HOME);
+const pc=await startPairing(thread,{createCatalog,store});
 let view, notice, approval, answer;
 const app=createPhone({origin,
   store:{get:async()=>null,put:async()=>{},remove:async()=>{}},
@@ -71,7 +73,8 @@ def main():
         copyfile(ROOT / "web/phone.mjs", phone)
         copyfile(PLUGIN / "link.mjs", phone.with_name("link.mjs"))
         env = dict(options["env"], DOT_THREAD=thread, DOT_PHONE=phone.as_uri(),
-                   DOT_CLIENT=(PLUGIN / "conversation.mjs").as_uri(),
+                   DOT_CLIENT=(PLUGIN / "catalog.mjs").as_uri(),
+                   DOT_STORE=(PLUGIN / "device-store.mjs").as_uri(),
                    DOT_PAIRING=(PLUGIN / "pairing.mjs").as_uri(),
                    DOT_WS=(PLUGIN / "vendor/ws/wrapper.mjs").as_uri())
         run(["node", "--input-type=module", "-e", PROBE], cwd=options["cwd"], env=env,

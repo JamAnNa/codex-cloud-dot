@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>Cloud DOT · 本机配对</title>
+  <title>Cloud DOT · 设备配对</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/page.mjs"></script>
 </head>
@@ -22,10 +22,10 @@
   </header>
   <main>
     <section class="guide" aria-labelledby="title">
-      <h1 id="title">连接当前对话</h1>
+      <h1 id="title">将手机与这台电脑配对</h1>
       <p id="intro">准备就绪后，在这里用手机扫码。</p>
       <ol id="steps">
-        <li>用本人的手机扫描二维码。</li>
+        <li>在 3 分钟内用本人的手机扫描二维码。</li>
         <li>核对两端显示的六位数字。</li>
         <li>在这台电脑上批准配对。</li>
       </ol>
@@ -34,7 +34,11 @@
           <rect x="4" y="10" width="16" height="11" rx="3"/>
           <path d="M7 10V7a5 5 0 0 1 10 0v3m-5 4v3"/>
         </svg>
-        <p>配对后手机可以批准当前对话的命令和文件变更，请确认是你自己的设备。手机发来的消息只会转给当前对话，可通过本机 Codex 操作工作区并消耗账户额度。切勿分享二维码或配对链接。</p>
+        <div>
+          <h2>授权范围与期限</h2>
+          <p>手机可访问<strong>这台电脑上当前 Codex 用户的全部对话与工作区</strong>，按项目搜索、阅读历史、新建对话、发送任务，并逐次批准命令和文件变更。任务会使用本机 Codex 的账户额度。</p>
+          <p><strong>授权不会自动过期。</strong>手机会自动重连，你可以随时在手机或电脑上解除配对。请只批准自己的设备，切勿分享二维码或配对链接。</p>
+        </div>
       </aside>
     </section>
     <section class="panel" aria-label="配对操作">
@@ -54,7 +58,7 @@
         <p class="caption">数字不同，或这次配对不是你发起的，请拒绝。</p>
         <div class="actions">
           <button id="reject" type="button">拒绝</button>
-          <button id="approve" type="button" class="primary">数字一致，批准配对</button>
+          <button id="approve" type="button" class="primary">数字一致，批准设备配对</button>
         </div>
       </div>
       <div id="paired" hidden>
@@ -79,7 +83,7 @@
   </main>
   <dialog id="revoke-dialog" aria-labelledby="revoke-title" aria-describedby="revoke-detail">
     <h2 id="revoke-title">解除这台手机的配对？</h2>
-    <p id="revoke-detail">解除后，手机无法继续向当前对话发消息。再次连接时需要重新配对。</p>
+    <p id="revoke-detail">解除后，这台手机将无法继续读取对话、发送任务或审批操作。再次连接时需要重新配对。</p>
     <div class="actions">
       <button id="keep" type="button" autofocus>取消</button>
       <button id="revoke" type="button" class="primary">解除配对</button>

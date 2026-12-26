@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 
 const server = fileURLToPath(new URL('../plugins/cloud-dot/server.mjs', import.meta.url));
 const request = (id, method, params) => JSON.stringify({ jsonrpc: '2.0', id, method, params });
@@ -14,7 +17,7 @@ function run(lines) {
   // Exercise missing-CLI behavior without reaching any installed daemon.
   const reply = spawnSync(process.execPath, [server], {
     input: lines.join('\n') + '\n', timeout: 10000, encoding: 'utf8', windowsHide: true,
-    env: { PATH: '', SystemRoot: process.env.SystemRoot || '' }
+    env: { PATH: '', SystemRoot: process.env.SystemRoot || '', CODEX_HOME: join(tmpdir(), randomUUID()) }
   });
   assert.equal(reply.status, 0, reply.stderr || reply.error?.message);
   assert.equal(reply.stderr, '');

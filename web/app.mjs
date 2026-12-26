@@ -5,7 +5,7 @@ import { createPhone } from './phone.mjs';
 let invite = location.hash ? location.href : null;
 if (location.hash) history.replaceState(null, '', '/');
 
-// Store only the non-extractable device key, relay room and expiry, never a transcript.
+// Store only the non-extractable device key, relay room, scope and last selected thread ID, never a transcript.
 function database(op, value) {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open('cloud-dot-device', 1);
@@ -26,6 +26,9 @@ const ui = mount({
   onScan: () => scanner.start(), onCancelScan: () => scanner.stop(),
   onLink: value => phone.pair(value), onDisconnect: () => phone.disconnect(),
   onRetry: () => phone.retry(), onSend: text => phone.submit(text),
+  onSelect: id => phone.select(id), onCreate: id => phone.create(id),
+  onSearch: query => phone.search(query), onMoreThreads: () => phone.more(),
+  onMoreHistory: () => phone.older(),
   onDecision: (id, choice) => phone.decide(id, choice)
 });
 const scanner = createScanner(ui, value => phone.pair(value));

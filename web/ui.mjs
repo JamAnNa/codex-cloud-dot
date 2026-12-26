@@ -12,7 +12,17 @@ export function mount(handlers) {
   const confirm = el('confirm')
   const approval = el('approval')
   const timeline = el('timeline')
+  const drawer = el('drawer')
+  const search = el('search')
+  const filter = el('project-filter')
+  const project = el('new-project')
   const states = new Map()
+  const drafts = new Map()
+  let catalog = { threads: [], projects: [] }
+  let selection = { thread: null }
+  let rows = []
+  let searchTimer
+  let editingSearch = false
   let view = { phase: 'unpaired', paired: false, canSend: false }
   let toastTimer
   let review
@@ -63,8 +73,22 @@ export function mount(handlers) {
       link.value = ''
       hideScanner()
     }
-    if (view.paired && !paired) clearMessages()
+    const wasDevice = isDevice()
+    const wasPaired = view.paired
     view = { ...next }
+    if ((wasPaired && !paired) || (wasDevice && !isDevice())) {
+      clearNavigation()
+      clearMessages()
+    }
+    el('thread-bar').hidden = !isDevice()
+    el('legacy').hidden = !inChat || isDevice()
+    el('confirm-detail').textContent = isDevice()
+      ? '解除后，这台手机将无法继续访问电脑上的对话和工作区。再次连接需要重新配对。'
+      : '解除后，这台手机将无法继续向该对话发消息。再次连接需要重新配对。'
+    if (isDevice()) {
+      refreshNavigation()
+      refreshThread()
+    }
     if (!inChat) hideApproval()
     if (review) {
       if (phase !== 'online') review.stale = true
@@ -74,16 +98,16 @@ export function mount(handlers) {
   }
 
   function clearMessages() {
-    hideApproval()
+    if (!isDevice()) hideApproval()
     states.clear()
     el('messages').replaceChildren()
     el('empty').hidden = false
-    draft.value = ''
+    if (!isDevice()) draft.value = ''
+    else refreshThread()
     refresh()
   }
 
-  function addMessage({ id, side, text, state }) {
-    const atEnd = timeline.scrollHeight - timeline.clientHeight - timeline.scrollTop < 40
+  function messageItem({ id, side, text, state }) {
     const item = document.createElement('li')
     const body = document.createElement('p')
     const label = document.createElement('small')
@@ -94,9 +118,26 @@ export function mount(handlers) {
     label.hidden = !state
     item.append(body, label)
     if (id != null) states.set(id, label)
+    return item
+  }
+
+  function prependMessages(messages) {
+    if (!isDevice() || !messages.length) return
+    const list = el('messages')
+    const initial = !list.firstElementChild
+    const before = timeline.scrollHeight
+    const top = timeline.scrollTop
+    el('empty').hidden = true
+    list.prepend(...messages.map(messageItem))
+    timeline.scrollTop = initial ? timeline.scrollHeight : top + timeline.scrollHeight - before
+  }
+
+  function addMessage(message) {
+    const atEnd = timeline.scrollHeight - timeline.clientHeight - timeline.scrollTop < 40
+    const item = messageItem(message)
     el('empty').hidden = true
     el('messages').append(item)
-    if (side === 'me' || atEnd) {
+    if (message.side === 'me' || atEnd) {
       const tall = item.offsetHeight > timeline.clientHeight
       timeline.scrollTop = tall ? timeline.scrollHeight - item.offsetHeight - 18 : timeline.scrollHeight
     }
@@ -109,9 +150,243 @@ export function mount(handlers) {
     label.hidden = !state
   }
 
+  function isDevice() {
+    return view.device === true && view.paired && view.phase !== 'pairing'
+  }
+
+  function clearNavigation() {
+    clearTimeout(searchTimer)
+    if (drawer.open) drawer.close()
+    drafts.clear()
+    catalog = { threads: [], projects: [] }
+    selection = { thread: null }
+    rows = []
+    editingSearch = false
+    search.value = ''
+    filter.replaceChildren()
+    project.replaceChildren()
+    el('thread-groups').replaceChildren()
+    el('history').hidden = true
+    el('open-threads').setAttribute('aria-label', '切换项目和对话')
+    for (const id of ['current-title', 'current-project', 'history-status', 'catalog-status', 'create-note']) {
+      el(id).textContent = ''
+    }
+    el('empty-title').textContent = '给 Codex 发消息'
+    el('empty-detail').textContent = '消息会发到配对时选定的对话。'
+  }
+
+  function offlineReason() {
+    if (view.phase === 'connecting') return '正在连接电脑，连接成功后即可操作。'
+    return view.phase === 'online' ? '' : '电脑未连接。请在对话页面重新连接后再操作。'
+  }
+
+  function navigationReason() {
+    const offline = offlineReason()
+    if (offline) return offline
+    if (view.navigating) return '正在打开对话，请等加载完成后再新建或切换。'
+    if (view.working) return review && !review.sent
+      ? '任务正在等待审批。请返回对话处理审批，等任务结束后再新建或切换。'
+      : '电脑正在处理消息，请等本轮结束后再新建或切换。'
+    return ''
+  }
+
+  function chosenProject() {
+    return catalog.projects.find(item => String(item.id) === project.value)
+  }
+
+  function refreshNavigation() {
+    const blocked = navigationReason()
+    const offline = offlineReason()
+    const pick = chosenProject()
+    const createReason = blocked || (pick ? '' : catalog.projects.length ? '请先选择一个已有项目。'
+      : catalog.loading ? '正在读取项目，请稍候。' : '还没有可选项目。请返回列表，清除搜索或加载更多对话。')
+    reason('new-thread', blocked)
+    reason('drawer-new', blocked)
+    reason('create', createReason)
+    reason('submit-search', offline)
+    reason('more-threads', offline || (catalog.loading ? '正在读取对话，请等待本页加载完成。' : ''))
+    reason('more-history', offline || (selection.loading || view.navigating ? '正在读取历史消息，请等本页加载完成。' : ''))
+    el('create-note').textContent = createReason || '新对话将使用所选项目的工作区。'
+    el('navigation-note').textContent = blocked
+    el('navigation-note').hidden = !blocked
+    for (const { button, info, item } of rows) {
+      button.setAttribute('aria-disabled', String(Boolean(blocked)))
+      button.setAttribute('aria-current', item.id === selection.thread?.id ? 'page' : 'false')
+      info.textContent = blocked
+    }
+  }
+
+  function refreshThread() {
+    const { thread, more, loading, error } = selection
+    const before = el('history').offsetHeight
+    const top = timeline.scrollTop
+    el('current-project').textContent = thread?.project || '项目与对话'
+    el('current-title').textContent = thread?.title || (thread ? '未命名对话' : loading ? '正在打开对话…' : '选择对话')
+    el('open-threads').setAttribute('aria-label', '切换项目和对话，' +
+      el('current-project').textContent + '，' + el('current-title').textContent)
+    el('history').hidden = !more && !error && !loading
+    el('history-action').hidden = !more
+    el('history-status').hidden = !loading && !error
+    el('history-status').textContent = error || (loading ? '正在读取历史消息…' : '')
+    if (top > 0) timeline.scrollTop = top + el('history').offsetHeight - before
+    el('empty').hidden = Boolean(el('messages').firstElementChild || loading || error)
+    el('empty-title').textContent = thread ? '给 Codex 发消息' : '选择一个对话'
+    el('empty-detail').textContent = thread
+      ? '消息会发到上方选定的项目和对话。'
+      : '点上方的「选择对话」查看项目，或在已有项目中新建对话。'
+  }
+
+  function setThread(next) {
+    if (!isDevice()) return
+    const oldId = selection.thread?.id
+    if (oldId !== next.thread?.id) {
+      if (oldId != null && draft.value) drafts.set(oldId, draft.value)
+      draft.value = drafts.get(next.thread?.id) || ''
+      drafts.delete(next.thread?.id)
+    }
+    selection = next
+    refreshThread()
+    refreshNavigation()
+    refresh()
+  }
+
+  function fillProjects(select, prompt) {
+    const previous = select.value
+    const option = (value, name) => {
+      const node = document.createElement('option')
+      node.value = value
+      node.textContent = name
+      return node
+    }
+    select.replaceChildren(option('', prompt), ...catalog.projects.map(p => option(p.id, p.name)))
+    if (catalog.projects.some(p => String(p.id) === previous)) select.value = previous
+  }
+
+  function threadRow(item) {
+    const row = document.createElement('div')
+    const button = document.createElement('button')
+    const name = document.createElement('span')
+    const info = document.createElement('span')
+    row.className = 'thread-row'
+    button.className = 'thread-choice'
+    button.type = 'button'
+    name.textContent = item.title || '未命名对话'
+    button.append(name)
+    if (Number.isFinite(item.updatedAt) && item.updatedAt > 0) {
+      const date = document.createElement('small')
+      const time = new Date(item.updatedAt * 1000)
+      const today = new Date()
+      date.textContent = time.toDateString() === today.toDateString()
+        ? time.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+        : time.toLocaleDateString('zh-CN', { year: time.getFullYear() === today.getFullYear() ? undefined : 'numeric', month: 'numeric', day: 'numeric' })
+      button.append(date)
+    }
+    button.onclick = () => {
+      if (!isDevice() || navigationReason()) return
+      if (handlers.onSelect(item.id) === true) drawer.close()
+    }
+    info.id = 'thread-reason-' + rows.length
+    info.setAttribute('role', 'tooltip')
+    button.setAttribute('aria-describedby', info.id)
+    rows.push({ button, info, item })
+    row.append(button, info)
+    return row
+  }
+
+  function renderList() {
+    rows = []
+    const groups = new Map()
+    for (const item of catalog.threads) {
+      if (filter.value && String(item.projectId) !== filter.value) continue
+      if (!groups.has(item.projectId)) groups.set(item.projectId, [])
+      groups.get(item.projectId).push(item)
+    }
+    const list = el('thread-groups')
+    list.replaceChildren()
+    for (const [id, threads] of groups) {
+      const section = document.createElement('section')
+      const heading = document.createElement('h3')
+      heading.textContent = threads[0].project || catalog.projects.find(p => p.id === id)?.name || '未归入项目'
+      section.append(heading, ...threads.map(threadRow))
+      list.append(section)
+    }
+    const empty = catalog.more ? '当前列表中没有这个项目的对话，请继续加载。'
+      : catalog.query || filter.value ? '没有匹配的对话，请更换关键词或项目。' : '还没有对话，可以选择已有项目新建。'
+    const status = catalog.error || (catalog.loading ? '正在加载对话…' : rows.length ? '' : empty)
+    el('catalog-status').hidden = !status
+    el('catalog-status').textContent = status
+    el('catalog-action').hidden = !catalog.more
+    refreshNavigation()
+  }
+
+  function setCatalog(next) {
+    if (!isDevice()) return
+    const query = next.query || ''
+    if (query !== catalog.query) el('results').scrollTop = 0
+    catalog = { ...next, threads: next.threads || [], projects: next.projects || [], query }
+    if (!editingSearch || search.value.trim() === query) {
+      search.value = query
+      editingSearch = false
+    }
+    fillProjects(filter, '全部项目')
+    fillProjects(project, '请选择项目')
+    renderList()
+  }
+
+  function openDrawer(create) {
+    if (!isDevice() || (create && navigationReason())) return
+    el('browse').hidden = create
+    el('create-panel').hidden = !create
+    el('drawer-title').textContent = create ? '新建对话' : '项目与对话'
+    if (create) {
+      const preferred = filter.value || String(selection.thread?.projectId ?? '')
+      project.value = catalog.projects.some(p => String(p.id) === preferred) ? preferred : ''
+    }
+    refreshNavigation()
+    if (!drawer.open) drawer.showModal()
+    else el('drawer-title').focus()
+  }
+
+  function runSearch() {
+    clearTimeout(searchTimer)
+    if (isDevice() && !offlineReason()) handlers.onSearch(search.value.trim())
+  }
+
+  el('open-threads').onclick = () => openDrawer(false)
+  el('new-thread').onclick = el('drawer-new').onclick = () => openDrawer(true)
+  el('back-to-list').onclick = () => openDrawer(false)
+  el('close-drawer').onclick = () => drawer.close()
+  el('create').onclick = () => {
+    const selected = chosenProject()
+    if (!isDevice() || !selected || navigationReason()) return
+    if (handlers.onCreate(selected.id) === true) drawer.close()
+  }
+  project.onchange = refreshNavigation
+  filter.onchange = () => {
+    el('results').scrollTop = 0
+    renderList()
+  }
+  el('search-form').onsubmit = event => {
+    event.preventDefault()
+    runSearch()
+  }
+  search.oninput = event => {
+    editingSearch = true
+    clearTimeout(searchTimer)
+    if (!event.isComposing) searchTimer = setTimeout(runSearch, 300)
+  }
+  el('more-threads').onclick = () => {
+    if (isDevice() && catalog.more && !catalog.loading && !offlineReason()) handlers.onMoreThreads()
+  }
+  el('more-history').onclick = () => {
+    if (isDevice() && selection.more && !selection.loading && !view.navigating && !offlineReason()) handlers.onMoreHistory()
+  }
+
   function toast(text) {
     clearTimeout(toastTimer)
     const notice = el('toast')
+    const parent = drawer.open ? drawer : document.body
+    if (notice.parentElement !== parent) parent.append(notice)
     notice.textContent = text
     notice.hidden = false
     toastTimer = setTimeout(() => { notice.hidden = true }, 4500)
@@ -185,6 +460,7 @@ export function mount(handlers) {
     el('review-scroll').scrollTop = 0
     el('review').hidden = false
     refreshReview()
+    if (drawer.open) drawer.close()
     if (!confirm.open) approval.showModal()
   }
 
@@ -212,6 +488,8 @@ export function mount(handlers) {
   el('accept').onclick = () => decide('accept')
   globalThis.addEventListener?.('pagehide', () => {
     suspended = true
+    clearTimeout(searchTimer)
+    if (drawer.open) drawer.close()
     hideApproval()
   })
   globalThis.addEventListener?.('pageshow', () => { suspended = false })
@@ -256,5 +534,8 @@ export function mount(handlers) {
     refresh()
   }
   refresh()
-  return { render, addMessage, updateMessage, clearMessages, toast, showScanner, hideScanner, showApproval, hideApproval }
+  return {
+    render, addMessage, updateMessage, clearMessages, prependMessages, setCatalog, setThread,
+    toast, showScanner, hideScanner, showApproval, hideApproval,
+  }
 }

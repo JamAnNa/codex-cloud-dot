@@ -7,6 +7,12 @@ const failures = {
   resume_failed:'无法继续这条对话，消息未投递。请在电脑上确认原对话仍可用。',
   interrupted:'电脑端已中断本轮。',
   no_reply:'本轮没有可显示的最终文本，请查看电脑端。',
+  thread_unavailable:'这条对话已不可用，请打开对话列表重新选择。',
+  history_failed:'暂时无法读取历史，请重新选择这条对话。',
+  list_changed:'列表已更新，请刷新后继续。',
+  project_unavailable:'这个项目已不可用，请刷新后重新选择。',
+  create_failed:'未能新建对话，请确认电脑上的项目仍然可用。',
+  account_changed:'电脑登录账号已改变，请切回配对时的账号或解除配对。',
   turn_failed:'本轮未完成，请在电脑端查看原因。'
 };
 const uncertain = '未能确认结果，请先查看电脑端，避免重复发送。';
@@ -16,6 +22,108 @@ export function createPhone({ origin, ui, store, socket }) {
   let generation = 0, timer, pending, busy = false, connected = false;
   let approval, approvalTimer;
 
+  const scope = 'device-v1';
+  let seq = 0, selected = null, pref, lockNotice = false;
+  let catalog = { threads: [], more: false, query: '' };
+  let older = false, listing, switching;
+  const projects = new Map();
+
+  function isDevice() { return saved?.scope === scope; }
+  function remember(row) {
+    if (row?.projectId) projects.set(row.projectId, { id: row.projectId, name: row.project });
+    return row;
+  }
+  function publishCatalog(error = '') {
+    ui.setCatalog?.({ ...catalog, projects: [...projects.values()], loading: Boolean(listing), error });
+  }
+  function publishThread(error = '') {
+    ui.setThread?.({ thread: selected, more: older, loading: Boolean(switching), error });
+  }
+  function cancelNavigation(clear = false) {
+    clearTimeout(listing?.timer);
+    clearTimeout(switching?.timer);
+    listing = switching = null;
+    if (clear) {
+      projects.clear();
+      selected = pref = null;
+      older = false;
+      catalog = { threads: [], more: false, query: '' };
+    }
+  }
+  function failure(id, reason) {
+    const error = failures[reason] || '连接未确认，请刷新列表后再试。';
+    if (listing?.id === id) {
+      clearTimeout(listing.timer);
+      listing = null;
+      publishCatalog(error);
+    } else if (switching?.id === id) {
+      clearTimeout(switching.timer);
+      const switchingTarget = switching.type !== 'older';
+      switching = null;
+      // A lost response can mean the desktop switched but this page did not.
+      if (switchingTarget && reason === 'unconfirmed') {
+        selected = null;
+        older = false;
+        ui.clearMessages();
+      }
+      publishThread(error);
+      render('online', selected ? '' : '请打开对话列表重新选择。');
+    }
+  }
+  function request(type, extra = {}) {
+    if (!isDevice() || !connected || lockNotice) return false;
+    const list = type === 'catalog';
+    if (!list && (switching || ((pending || busy) && type !== 'older'))) return false;
+    if (list && extra.more && (listing || !catalog.more)) return false;
+    const id = crypto.randomUUID();
+    const timer = setTimeout(() => failure(id, 'unconfirmed'), 30000);
+    if (list) {
+      clearTimeout(listing?.timer);
+      listing = { id, timer, more: extra.more };
+      publishCatalog();
+    } else {
+      switching = { id, timer, type };
+      publishThread();
+      render('online', type === 'create' ? '正在新建对话…' : '正在加载对话…');
+    }
+    send({ type, id, ...extra }).catch(() => failure(id, 'unconfirmed'));
+    return true;
+  }
+  function list(query = '', more = false) { return request('catalog', {query,more}); }
+
+  function receivePage(data) {
+    if (data.id === listing?.id && listing) {
+      const rows = new Map();
+      if (listing.more) for (const row of catalog.threads) rows.set(row.id, row);
+      for (const row of data.threads) rows.set(row.id, remember(row));
+      catalog = { threads: [...rows.values()], query: data.query, more: data.more };
+      clearTimeout(listing.timer);
+      listing = null;
+      publishCatalog();
+      return;
+    }
+    if (data.id !== switching?.id || !switching) return;
+    const type = switching.type;
+    clearTimeout(switching.timer);
+    switching = null;
+    selected = remember(data.thread);
+    pref = selected.id;
+    older = data.more;
+    if (saved.lastThread !== pref) {
+      saved.lastThread = pref;
+      store.put(saved).catch(() => ui.toast('未能记住当前对话，刷新后可从列表选择。'));
+    }
+    publishThread();
+    if (type !== 'older') ui.clearMessages();
+    ui.prependMessages?.(data.messages);
+    if (type === 'create') {
+      catalog.threads.unshift(selected);
+      ui.toast('已新建对话，发送第一条消息后保存。');
+    }
+    publishCatalog();
+    render('online');
+  }
+
   function clearApproval() {
     clearTimeout(approvalTimer);
     approval = null;
@@ -24,12 +132,20 @@ export function createPhone({ origin, ui, store, socket }) {
 
   function render(next, detail = '') {
     phase = next;
-    ui.render({ phase, detail, code, paired: Boolean(saved), canSend: Boolean(saved) &&
-      phase === 'online' && connected && !busy && !pending });
+    const navigating = Boolean(switching);
+    const working = Boolean(pending || busy || approval);
+    if (isDevice() && phase === 'online' && !detail && !selected && !navigating) {
+      detail = '请从对话列表选择项目和对话，或新建对话。';
+    }
+    ui.render({ phase, detail, code, device: isDevice() && !lockNotice, navigating,
+      working, paired: Boolean(saved), canSend: Boolean(saved) &&
+      phase === 'online' && connected && !working && !navigating && (!isDevice() || !!selected) });
   }
 
   function lost() {
     clearApproval();
+    cancelNavigation();
+    seq = 0;
     if (pending) ui.updateMessage(pending, uncertain);
     busy = connected = false;
     code = client = challenge = null;
@@ -42,6 +158,8 @@ export function createPhone({ origin, ui, store, socket }) {
     clearTimeout(timer);
     channel?.close();
     channel = pairing = saved = null;
+    cancelNavigation(true);
+    lockNotice = false;
     store.remove().catch(() => {});
     ui.clearMessages();
     render(detail ? 'error' : 'unpaired', detail);
@@ -49,7 +167,7 @@ export function createPhone({ origin, ui, store, socket }) {
 
   function send(data) {
     if (!challenge || !client || !channel) return Promise.reject(Error('offline'));
-    return channel.send({ ...data, challenge, client });
+    return channel.send({ ...data, challenge, client, seq: ++seq });
   }
 
   function attach() {
@@ -58,10 +176,13 @@ export function createPhone({ origin, ui, store, socket }) {
     channel?.close();
     lost();
     const ticket = ++generation;
-    const ttl = (saved || pairing).expiresAt - Date.now();
+    const until = (saved || pairing).expiresAt;
+    const ttl = until && until - Date.now();
     const expired = () => reset('配对已过期。请在电脑的原对话中重新开启 Cloud DOT 配对。');
-    if (ttl <= 0) return expired();
-    timer = setTimeout(expired, ttl);
+    if (until) {
+      if (ttl <= 0) return expired();
+      timer = setTimeout(expired, ttl);
+    }
     render(pairing ? 'pairing' : 'connecting', '正在连接电脑…');
     channel = connect({ url: new URL('/ws', origin).href.replace(/^https:/, 'wss:'),
       role: 'phone', socket, identity: (saved || pairing).identity,
@@ -74,15 +195,15 @@ export function createPhone({ origin, ui, store, socket }) {
         lost();
         if (pairing) render('pairing', present ? '正在核对配对信息…' : '未找到电脑，请检查配对码是否过期，或重新扫码。');
         else render(present ? 'connecting' : 'offline', present ?
-          '正在验证连接…' : '电脑暂时离线。请保持 Codex 运行，若电脑已重启，请重新配对。');
+          '正在验证连接…' : isDevice() ? '电脑暂时离线。请保持 Codex 运行，恢复后会自动连接。' : '电脑暂时离线，请保持 Codex 运行。');
       },
       async onData(data) {
         if (ticket !== generation) return;
         if (data.type === 'challenge' && typeof data.challenge === 'string') {
           client = crypto.randomUUID();
           challenge = data.challenge;
-          if (pairing) await send({ type: 'pair', secret: pairing.next });
-          else await send({ type: 'hello' });
+          if (pairing) await send({ type: 'pair', scope, secret: pairing.next });
+          else await send({ type: 'hello', scope: saved?.scope });
           return;
         }
         if (!client || data.client !== client || data.challenge !== challenge) return;
@@ -95,22 +216,40 @@ export function createPhone({ origin, ui, store, socket }) {
           } else if (data.type === 'approved' && code && code === data.code) {
             const identity = await credentials(pairing.next);
             if (ticket !== generation) return;
-            saved = { identity, expiresAt: Date.now() + Math.min(43200000, data.ttl) };
+            saved = data.scope === scope ? { identity, scope } :
+              { identity, expiresAt: Date.now() + Math.min(43200000, Number(data.ttl) || 0) };
             pairing = null;
-            store.put(saved).catch(() => ui.toast('浏览器未保存配对，请保持此页面打开。'));
+            await store.put(saved).catch(() => ui.toast('浏览器无法保存绑定。请保持页面打开，重启后需重新配对。'));
+            if (ticket !== generation) return;
             attach();
           }
           return;
         }
+        if (data.type === 'locked') {
+          lockNotice = true;
+          connected = false;
+          cancelNavigation(true);
+          ui.clearMessages();
+          render('error', '暂时无法访问配对时的 Codex 账号。请检查电脑端登录与共享服务后重连。');
+          return;
+        }
         if (data.type === 'ready') {
+          if (isDevice() !== (data.scope === scope)) return reset('授权范围不一致，请重新配对。');
           connected = true;
+          lockNotice = false;
           if (pending && !data.busy) pending = null;
           if (pending) ui.updateMessage(pending, '已重连，等待本轮回复');
           busy = Boolean(data.busy) && !pending;
           render('online', busy ? '电脑正在处理上一条消息，请稍候。' : '');
+          if (isDevice()) {
+            list(catalog.query);
+            if (!busy && !pending) request('select', {threadId: pref || saved.lastThread || data.active});
+          }
           return;
         }
         if (!connected) return;
+        if (data.type === 'result') return receivePage(data);
+        if (data.type === 'failed' && data.id !== pending) return failure(data.id, data.reason);
         if (data.type === 'approval') {
           if (data.expiresAt <= Date.now() || !['command', 'file'].includes(data.details?.kind)) return;
           if (approval?.id === data.id) return;
@@ -131,6 +270,7 @@ export function createPhone({ origin, ui, store, socket }) {
         if (busy && !pending && (data.type === 'reply' || data.type === 'failed')) {
           busy = false;
           render('online');
+          if (isDevice()) request('select', {threadId: pref || saved.lastThread});
           return;
         }
         if (!pending || data.id !== pending) return;
@@ -143,6 +283,7 @@ export function createPhone({ origin, ui, store, socket }) {
             ui.addMessage({ side: 'computer', text: data.text });
           } else ui.updateMessage(pending, failures[data.reason] || uncertain);
           pending = null;
+          if (isDevice() && data.type === 'reply') list(catalog.query);
           render('online');
         }
       }
@@ -163,13 +304,13 @@ export function createPhone({ origin, ui, store, socket }) {
   }
 
   function submit(text) {
-    if (!text.trim() || phase !== 'online' || !connected || pending || busy) return false;
+    if (!text.trim() || phase !== 'online' || !connected || pending || busy || switching || approval || (isDevice() && !selected)) return false;
     if (text.length > 8000) { ui.toast('单条消息最多 8000 个字符，请分开发送。'); return false; }
     const id = crypto.randomUUID();
     pending = id;
     ui.addMessage({id, side:'me', text, state:'发送中'});
     render('online', '等待本轮回复…');
-    send({type:'message', id, text}).catch(() => {
+    send({type:'message', id, text, threadId:selected?.id}).catch(() => {
       if (pending !== id) return;
       pending = null;
       ui.updateMessage(id, uncertain);
@@ -184,7 +325,7 @@ export function createPhone({ origin, ui, store, socket }) {
       const ticket = generation;
       const cached = await store.get().catch(() => null);
       if (ticket !== generation) return;
-      if (cached && cached.expiresAt > Date.now() && cached.identity?.key) saved = cached;
+      if (cached && (cached.scope === scope || cached.expiresAt > Date.now()) && cached.identity?.key) saved = cached;
       else if (cached) store.remove().catch(() => {});
       if (saved) {
         attach();
@@ -193,6 +334,11 @@ export function createPhone({ origin, ui, store, socket }) {
       else render('unpaired');
     },
     pair, submit, retry: attach,
+    search: query => list(query),
+    more: () => list(catalog.query, true),
+    select: threadId => request('select', {threadId}),
+    create: projectId => request('create', {projectId}),
+    older: () => older && selected && request('older', {threadId:selected.id}),
     async decide(id, choice) {
       if (!approval || approval.id !== id || approval.sent || !connected ||
           !['accept', 'decline'].includes(choice) || Date.now() >= approval.expiresAt) return;
@@ -205,8 +351,13 @@ export function createPhone({ origin, ui, store, socket }) {
     },
     async disconnect() {
       const ticket = generation;
-      if (client && channel) await send({type: saved ? 'disconnect' : 'cancel'}).catch(() => {});
-      if (ticket === generation) reset();
+      let sent = false;
+      if (client && channel) {
+        try { await send({type: saved ? 'disconnect' : 'cancel'}); sent = true; }
+        catch { /* Always clear the phone even when the computer is unreachable. */ }
+      }
+      if (ticket === generation) reset(!sent && isDevice()
+        ? '已清除手机绑定。电脑离线，请在电脑上发送「解除 Cloud DOT 配对」以清除电脑端授权。' : '');
     },
     suspend() { generation++; clearTimeout(timer); channel?.close(); lost(); }
   };

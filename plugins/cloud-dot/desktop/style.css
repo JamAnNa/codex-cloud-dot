@@ -84,6 +84,12 @@ aside svg, button svg, .seal {
   stroke-linejoin: round;
 }
 aside svg { margin-top: 3px; }
+aside h2 { color: var(--ink); font-size: 1.15rem; margin-bottom: 10px; }
+aside strong { color: var(--ink); }
+aside p + p { margin-top: 10px; }
+[data-phase="confirm"] aside { border-color: #c97155; }
+[data-phase="confirm"] aside svg, [data-phase="confirm"] aside h2 { color: var(--clay); }
+[data-phase="closed"] aside { display: none; }
 .panel, dialog {
   text-align: center;
   background: #fffefa;
@@ -123,6 +129,7 @@ aside svg { margin-top: 3px; }
 .seal { margin-bottom: 10px; }
 #feedback { color: #8a3c24; font-size: .9rem; margin-top: 10px; }
 .actions { justify-content: center; margin-top: 24px; flex-wrap: wrap; }
+.panel .actions button { padding-inline: 12px; }
 button {
   cursor: pointer;
   font: inherit;

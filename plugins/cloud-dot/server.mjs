@@ -4,16 +4,15 @@ import { randomUUID, webcrypto } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { createHost } from './host.mjs';
 import { existingCheck, lastCheck, scheduleCheck, stopChecks, validId } from './wake.mjs';
-import { startPairing } from './pairing.mjs';
-import { sendTurn } from './conversation.mjs';
+import { deviceManager } from './device-manager.mjs';
 
 globalThis.crypto ??= webcrypto;
-const pairs = new Map();
 
 const { name, version } = JSON.parse(readFileSync(new URL('./plugin.json', import.meta.url), 'utf8'));
 const protocols = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const startedAt = new Date().toISOString();
 const host = createHost();
+const device = deviceManager(host);
 const tool = {
   name: 'cloud_dot_status',
   description: '检查本地 Cloud DOT 连接器。共享服务离线时尝试启动本机 Codex 服务，不发送自检消息。',
@@ -36,8 +35,8 @@ const wakeTest = {
 };
 
 const pairTools = [
-  ['cloud_dot_pair', '仅在用户明确要求给当前对话开启手机配对时使用。返回仅本机可打开的配对页面，须在电脑批准。'],
-  ['cloud_dot_unpair', '仅在用户要求取消或解除当前对话的手机配对时使用。不会中断已提交给 Codex 的任务。']
+  ['cloud_dot_pair', '仅在用户明确要求开启手机设备配对时使用。允许访问此电脑当前 Codex 用户的对话和项目，需要在电脑浏览器核对并授权。'],
+  ['cloud_dot_unpair', '仅在用户要求解除本设备的手机配对时使用。对所有对话生效，不会撤销已提交的任务。']
 ].map(([name, description]) => ({
   name, description, inputSchema: {
     type: 'object', properties: { confirm: { type: 'boolean', const: true } },
@@ -45,13 +44,6 @@ const pairTools = [
   },
   annotations: { readOnlyHint: false, destructiveHint: name === 'cloud_dot_unpair', openWorldHint: true }
 }));
-
-function pairingStatus(thread) {
-  const state = pairs.get(thread)?.state();
-  if (!state) return 'unpaired';
-  if (state.phase === 'paired') return state.online ? 'online' : 'offline';
-  return 'awaiting_confirmation';
-}
 
 async function status(thread) {
   return {
@@ -63,7 +55,8 @@ async function status(thread) {
     localHost: await host.ensure(),
     wakeTest: lastCheck(thread),
     nextRequestId: randomUUID(),
-    mobilePairing: pairingStatus(thread)
+    mobilePairing: await device.status().catch(() => 'storage_unavailable'),
+    scope: 'device'
   };
 }
 
@@ -83,7 +76,7 @@ async function handle(message) {
   if (id === undefined) {
     if (method === 'notifications/initialized' && phase === 'starting') {
       phase = 'ready';
-      void host.ensure();
+      void host.ensure().then(() => device.restore()).catch(() => {});
     }
     return;
   }
@@ -112,23 +105,14 @@ async function handle(message) {
   }
   if (pairTools.some(t => t.name === params.name)) {
     if (args.confirm !== true || Object.keys(args).length !== 1) return error(-32602, 'Explicit confirmation required');
-    if (!thread) return error(-32602, '请从要绑定的本地 Codex 对话发起配对。');
     if (params.name === 'cloud_dot_unpair') {
-      pairs.get(thread)?.close();
+      try { await device.unpair(); }
+      catch { return error(-32603, '无法确认已解除，请检查当前用户的设备存储权限，再重试。'); }
       return ok(resultContent({ mobilePairing: 'unpaired' }));
     }
-    if (await host.ensure() !== 'ready') return error(-32603, '共享服务不可用，请先检查 Cloud DOT 状态。');
-    let pair = pairs.get(thread);
-    if (!pair) {
-      try {
-        pair = await startPairing(thread, { deliver: sendTurn, onClose: () => pairs.delete(thread) });
-        pairs.set(thread, pair);
-      } catch {
-        return error(-32603, '本机配对页启动失败，请检查 Node.js 和本机回环访问权限后重试。');
-      }
-    }
-    return ok(resultContent({ localPage: pair.url, mobilePairing: pairingStatus(thread),
-      expiresAt: new Date(pair.state().expiresAt).toISOString() }));
+    if (!thread) return error(-32602, '请从本机 Codex 对话发起设备配对。');
+    try { return ok(resultContent(await device.pair(thread))); }
+    catch { return error(-32603, '未能打开本机配对页。请检查 Codex 登录、本机服务和设备存储权限后重试。'); }
   }
   if (Object.keys(args).length !== 2 || args.confirm !== true || !validId(args.requestId)) {
     return error(-32602, 'Use confirm=true and the nextRequestId from cloud_dot_status. No other arguments.');
@@ -148,13 +132,14 @@ async function handle(message) {
 
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
 function shutdown() {
-  for (const pair of pairs.values()) pair.close();
+  device.stop();
   stopChecks();
   host.close();
 }
 process.once('exit', shutdown);
 for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => process.exit(0));
-lines.once('close', shutdown);
+// The line iterator can still have complete requests buffered after stdin ends.
+// Drain those requests before releasing the device manager below.
 for await (const line of lines) {
   let response;
   try {

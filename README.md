@@ -4,7 +4,7 @@
 
 Cloud DOT 是一个面向 Codex 的手机远程协作插件。项目目标是让你离开电脑后，仍能用手机浏览器继续已有对话、查看进度和确认操作。任务始终在你自己的电脑上执行。
 
-**1.12.4 支持手机配对、消息收发和单次审批。** 手机访问 [Cloud DOT](https://dot.edai.work)，电脑使用当前 Codex 对话的账号、模型和权限。无需在手机上输入模型密钥。
+**1.12.5 支持设备配对。** 在 [Cloud DOT](https://dot.edai.work) 扫码一次，就能在这台电脑当前用户可见的本地项目中切换对话、查看历史、新建对话并处理单次审批。无需在手机上输入模型密钥。已批准的配对不设自动到期时间。
 
 ## 安装
 
@@ -20,10 +20,13 @@ codex plugin list --marketplace jamanna-cloud-dot --json
 
 ## 用手机继续对话
 
-1. 在电脑上打开要连接的本地 Codex 对话，发送「开启 Cloud DOT 配对」。
+1. 在电脑上打开任一条本地 Codex 对话，发送「开启 Cloud DOT 配对」。手机会优先打开这条对话。
 2. 在同一台电脑的浏览器打开返回的本机链接。用手机系统相机扫描二维码，或打开 [dot.edai.work](https://dot.edai.work) 点「扫描二维码」。
 3. 核对手机和电脑屏幕上的六位数字，完全一致后在电脑上确认。不要转发链接或截图。二维码三分钟后过期，超时可重新开启配对。
-4. 从手机发一条消息。电脑收到后会交给该对话处理，手机只接收本轮的状态和最终文本，不加载之前的历史记录。若对话由其他进程占用，请等其释放再发送，插件不会偷偷排队。
+4. 在手机上点顶部对话标题，按项目筛选或搜索标题。列表可分页，项目来自电脑上已加载的本地对话。点「新建对话」选择项目，发送首条消息后保存。
+5. 历史主要显示用户输入与模型最终回复，可向前加载。发送前请确认当前项目和对话。若对话正由其他进程占用，请等其释放再发送，插件不会排队补发。
+
+从 1.12.4 升级时，原手机授权仅覆盖一条对话。请先解除旧配对，再在加载了新版插件的对话中重新扫码，由电脑明确批准设备访问。
 
 ### 审批
 
@@ -31,8 +34,9 @@ codex plugin list --marketplace jamanna-cloud-dot --json
 
 ### 配对和隐私
 
-- 只批准自己的手机。持有配对权限的人可以在此对话发起任务、消耗额度，并确认执行操作。手机可主动解除，电脑端可在原对话中发送「解除 Cloud DOT 配对」。解除不会取消已提交的任务。
-- 电脑端的配对只保存在当前插件进程内，最长 12 小时。手机浏览器通过 IndexedDB 保留设备连接信息和不可导出的密钥，不保存对话正文。插件退出或电脑重启后需要重新配对。离线时在手机解除配对只会清除本地绑定，请同时在电脑上解除。
+- 只批准自己的手机。持有配对权限的人可以查看本地历史、发起任务、消耗额度并审批执行操作。当前每个 Codex 配置目录绑定一台手机。手机可主动解除，电脑端可在任意已加载新版插件的对话中发送「解除 Cloud DOT 配对」。解除不会取消已提交的任务。
+- 电脑和手机重启后可自动重连。Windows 使用当前系统用户的 DPAPI 保护授权数据，其他平台使用用户专属目录与文件权限。手机通过 IndexedDB 保留不可导出的设备密钥、通道标识和最后选择的对话编号，不保存正文。清除浏览器数据、更换浏览器或丢失设备密钥后，需要在电脑上解除旧绑定再配对。电脑离线时，手机解除只能清除本地绑定。
+- 配对按本机配置和登录身份隔离。ChatGPT 登录切换账号后，原配对不能访问新账号。使用 API Key 或本地模型时，Codex 不一定提供个人 ID，此时授权以系统用户的配置目录和认证方式为范围。请勿与其他人共用同一系统用户和配置目录。
 - 文字与审批详情由两端通过 Web Crypto AES-GCM 加密。中转服务只能看到连接地址、通道标识、时序和密文长度，不写入会话记录。原 Codex 对话及模型供应商仍按各自的设置处理内容。
 - 保持电脑联网且唤醒。手机断线时不自动重发上一次请求。若显示「未能确认」，先在电脑对话中核对，避免重复执行。
 
@@ -62,6 +66,7 @@ Codex 加载连接器时会触发启动。若 Codex 延迟加载插件，首次�
 node --test --test-concurrency=1 tests/connector.test.mjs tests/host.test.mjs tests/conversation.test.mjs tests/pairing.test.mjs
 python scripts/verify.py
 python scripts/verify_threads.py
+python scripts/verify_catalog.py
 python scripts/verify_conversation.py
 python scripts/verify_approval.py
 python scripts/verify_sync.py --idle-seconds 65
@@ -69,7 +74,7 @@ python scripts/verify_sync.py --idle-seconds 65
 
 验证脚本使用临时 Codex 目录和合成对话。对话测试通过本机回环地址上的模拟模型返回固定回复，不使用真实账户或付费模型。可选的公网联调需要设置环境变量 `DOT_LIVE_TEST=1`，再运行 `node --test tests/pairing.test.mjs` 和 `python scripts/verify_mobile.py`。后者会向手机端测试逻辑传递一次加密的合成审批，并核对拒绝结果。
 
-详见[验证记录与适用范围](docs/verification.md)和[第三方依赖说明](THIRD_PARTY.md)。
+设备重连验收同样需要 `DOT_LIVE_TEST=1`，然后运行 `python scripts/verify_device.py`。详见[验证记录与适用范围](docs/verification.md)和[第三方依赖说明](THIRD_PARTY.md)。
 
 ## 许可
 

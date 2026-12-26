@@ -1,4 +1,4 @@
-# Cloud DOT 1.12.4 验证记录
+# Cloud DOT 1.12.5 验证记录
 
 测试环境为 Windows、Codex CLI `0.180.0-alpha.5.1`、Node.js 26、Python 3.13 和 PowerShell 7.6。以下为本机实测结果，未连接日常使用的对话或真实模型账户。
 
@@ -15,6 +15,10 @@
 | 恢复与追加 | 客户端重启后恢复原对话，流式输出期间追加的指令只保存一次，完成后的回复可再次读回 | `scripts/verify_threads.py` |
 | 同步与唤醒 | 两个客户端订阅同一对话，空闲 65 秒后同时提交同一个自检请求。只有一条匹配自检码的输入和一个新轮次，两端收到同一条回复。随后重放请求返回原回执 | `scripts/verify_sync.py --idle-seconds 65` |
 | 设备配对 | 本机批准后更换会话密钥，配对前禁止发消息。连接中断后重新核对待处理审批，解绑后连接关闭 | `tests/pairing.test.mjs` |
+| 跨项目 | 在两个临时项目中切换、查看历史，在第二个项目新建对话并得到回复 | `scripts/verify_device.py` |
+| 长期配对 | 退出测试连接器和手机实例，模拟手机时间前移 400 天后重新启动，自动打开上次对话，从另一条对话解除授权 | `scripts/verify_device.py` |
+| 本地授权 | Windows 用户保护、其他进程恢复、并发写入、旧授权撤销和损坏校验 | `tests/device-store.test.mjs` |
+| 账户边界 | 只读当前账号可见的本地交互对话，排除子代理、临时与已归档对话。账号变化时拒绝原授权，历史过滤系统与工具内容 | `scripts/verify_catalog.py` 和 `tests/catalog.test.mjs` |
 | 文字收发 | 中文、多行内容及表情原样投递。只返回对应轮次的最终正文。其他进程占用和忙碌状态不自动排队 | `scripts/verify_conversation.py` |
 | 单次审批 | 使用临时工作目录的只读命令触发真实 Codex 审批。通过公网中转传递拒绝决定，核对本轮记录和返回内容 | `scripts/verify_mobile.py` |
 | 文件变更 | 用协议事件验证路径、变更内容、审批过期和补丁变化后的撤回。真实 CLI 未触发文件变更审批 | `tests/conversation.test.mjs` |

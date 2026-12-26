@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "cloud-dot",
-  "version": "1.12.4",
-  "description": "手机扫码配对一条 Codex 对话，收发消息并确认本轮命令与文件变更。",
+  "version": "1.12.5",
+  "description": "一次配对当前电脑，在手机上切换项目、浏览与新建 Codex 对话，收发消息并逐次审批。",
   "author": {
     "name": "JamAnNa"
   },
@@ -13,7 +13,7 @@
     "com.openai": {
       "interface": {
         "displayName": "Cloud DOT",
-        "shortDescription": "配对手机与电脑上的 Codex 对话",
+        "shortDescription": "扫码连接本机的 Codex 项目与对话",
         "defaultPrompt": ["开启 Cloud DOT 配对。", "检查 Cloud DOT 的连接状态。"]
       }
     }

@@ -47,13 +47,19 @@ test('pair, verify, exchange, single approval, reconnect and revoke', {skip: !pr
   let bound, selected, prompts=0, accepted=0, view, socket, session, approval;
   const thread=randomUUID();
   const messages=[];
-  const desktop=await startPairing(thread,{async deliver(target,text,{onApproval,signal}){
+  let binding;
+  const pcStore={async isCurrent(id){return binding?.bindingId===id;},
+    async save(record){binding=record;},async remove(){binding=null;}};
+  const row={id:thread,title:'Fixture',cwd:'/fixture',updatedAt:1};
+  const createCatalog=()=>({identity:async()=>'fixture', get:async()=>row, list:async()=>({threads:[row]}),
+    close(){},history:async()=>({messages:[]}),async send(target,text,{onApproval,signal}){
     bound=target; prompts++;
     assert.equal(text,'中文合成消息\nhello');
     const action=await onApproval({kind:'command', command:'Get-Location', cwd:'fixture'},signal);
     selected=action;accepted++;
     return '模拟回复 '+action;
   }});
+  const desktop=await startPairing(thread,{store:pcStore,createCatalog});
   const u=new URL(desktop.url);
   const auth='Bearer '+u.hash.slice(7);
   let store={put:async v=>{session=v;},get:async()=>session,remove:async()=>{session=null;}};
@@ -77,6 +83,9 @@ test('pair, verify, exchange, single approval, reconnect and revoke', {skip: !pr
     assert.equal((await control({action:'approve',code:view.code})).status,200);
     await until(()=>view.canSend,'pair');
     assert.equal(session.identity.key.extractable,false);
+    assert.equal(view.device,true);
+    assert.equal(session.expiresAt,undefined);
+    assert.equal(desktop.state().expiresAt,null);
     assert.equal(desktop.state().link,'');
     for (const choice of ['decline','accept']) {
       assert.equal(phone.submit('中文合成消息\nhello'),true);
@@ -106,6 +115,7 @@ test('pair, verify, exchange, single approval, reconnect and revoke', {skip: !pr
     await phone.disconnect();
     await until(()=>desktop.state().phase==='closed','revocation');
     assert.equal(session,null);
+    assert.equal(binding,null);
   } finally {
     phone.suspend();desktop.close();
   }
