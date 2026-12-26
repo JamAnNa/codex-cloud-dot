@@ -29,11 +29,12 @@ test('status is available only after the MCP handshake and reports no phone pair
   assert.deepEqual(responses.map(x => x.id), [0, 1, 2, '3']);
   assert.equal(responses[0].error.code, -32002);
   assert.equal(responses[1].result.protocolVersion, '2025-11-25');
-  assert.deepEqual(responses[2].result.tools.map(x => x.name), ['cloud_dot_status', 'cloud_dot_wake_test']);
+  assert.deepEqual(responses[2].result.tools.map(x => x.name),
+    ['cloud_dot_status', 'cloud_dot_wake_test', 'cloud_dot_pair', 'cloud_dot_unpair']);
   const { content, structuredContent: state } = responses[3].result;
   assert.deepEqual(JSON.parse(content[0].text), state);
   assert.equal(state.connector, 'ready');
-  assert.equal(state.mobilePairing, 'not_implemented');
+  assert.equal(state.mobilePairing, 'unpaired');
   assert.equal(state.localHost, 'cli_missing');
   assert.equal(state.version, responses[1].result.serverInfo.version);
 });

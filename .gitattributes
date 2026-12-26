@@ -1,2 +1,4 @@
 * text=auto eol=lf
 *.png binary
+# Keep the original Apache license notice, including its final blank line.
+web/vendor/jsqr.LICENSE.txt -text whitespace=-blank-at-eof

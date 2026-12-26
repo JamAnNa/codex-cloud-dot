@@ -1,4 +1,4 @@
-# Cloud DOT 1.12.3 验证记录
+# Cloud DOT 1.12.4 验证记录
 
 测试环境为 Windows、Codex CLI `0.180.0-alpha.5.1`、Node.js 26、Python 3.13 和 PowerShell 7.6。以下为本机实测结果，未连接日常使用的对话或真实模型账户。
 
@@ -14,6 +14,11 @@
 | 竞争及异常 | 并发操作合并，启动失败后可再次尝试。CLI 缺失、状态不明或退出时不重复启动 | `tests/host.test.mjs` |
 | 恢复与追加 | 客户端重启后恢复原对话，流式输出期间追加的指令只保存一次，完成后的回复可再次读回 | `scripts/verify_threads.py` |
 | 同步与唤醒 | 两个客户端订阅同一对话，空闲 65 秒后同时提交同一个自检请求。只有一条匹配自检码的输入和一个新轮次，两端收到同一条回复。随后重放请求返回原回执 | `scripts/verify_sync.py --idle-seconds 65` |
+| 设备配对 | 本机批准后更换会话密钥，配对前禁止发消息。连接中断后重新核对待处理审批，解绑后连接关闭 | `tests/pairing.test.mjs` |
+| 文字收发 | 中文、多行内容及表情原样投递。只返回对应轮次的最终正文。其他进程占用和忙碌状态不自动排队 | `scripts/verify_conversation.py` |
+| 单次审批 | 使用临时工作目录的只读命令触发真实 Codex 审批。通过公网中转传递拒绝决定，核对本轮记录和返回内容 | `scripts/verify_mobile.py` |
+| 文件变更 | 用协议事件验证路径、变更内容、审批过期和补丁变化后的撤回。真实 CLI 未触发文件变更审批 | `tests/conversation.test.mjs` |
+| 中转 | 本地覆盖通道隔离、重复连接、握手和断线回收 | 在 `relay` 目录运行 `go test ./...` |
 
 ## 如何判断唤醒成功
 
@@ -28,5 +33,9 @@
 - 插件通过 `codex app-server daemon version` 探测共享服务。确认无法连接时，使用 `codex --no-daemon app-server --listen unix://` 启动本机服务，随后重新探测。并发启动由 Codex 自身协调，无需删除旧套接字。命令返回成功也可能只是消息已入队，插件不补发未确认的消息。
 - 去重仅覆盖同一进程、同一对话。不同进程、退出重启和过期重放没有跨进程去重保证。两端全程保持订阅，未测试全部客户端退出后的恢复。
 - 本机服务检测遵循 [CODEX_HOME 的默认目录规则](https://developers.openai.com/codex/config-advanced/)。若自定义配置目录没有传给插件，应先确保两者使用同一目录。
-- 模拟的客户端使用 [App Server 接口](https://developers.openai.com/codex/app-server)。自检用本地定时器产生事件，尚未实现手机配对、真实远程消息或远程审批。
-- 下一步需分别验收 ChatGPT 登录和 API Key 登录，并验证共用模型凭据的两个用户无法访问对方的设备。解除配对、离线重连、用户拒绝审批时均须检查不会重复投递或越权执行。
+- 手机消息使用 [App Server 的单轮请求与审批接口](https://learn.chatgpt.com/docs/app-server#approvals)，与固定唤醒自检分开。目标对话标识来自宿主，手机不能指定其他对话。独立进程仍持有写入权时，插件停止投递，不会改成排队执行。
+- 手机验收使用实际手机端通信模块、线上中转及隔离的 Codex 环境。尚未验证真机相机和浏览器视觉效果。审批测试不操作日常工作目录。
+
+## 发布组件
+
+用 `python scripts/build_web.py <新的输出目录>` 整理手机页，只发布该输出目录。Go 中转进程监听容器内的 8080 端口，部署时设置 `DOT_ORIGIN` 为手机页面完整来源。反向代理需把 `/ws` 和 `/api/health` 转至中转进程，保留升级请求头和原始 Origin。浏览器通过同源 HTTPS 与 WSS 访问。

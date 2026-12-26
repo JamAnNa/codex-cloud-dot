@@ -1,0 +1,263 @@
+// One paired message, one private connection, one turn. No history or replay.
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { join, relative } from 'node:path';
+import { Duplex } from 'node:stream';
+import WebSocket from './vendor/ws/wrapper.mjs';
+import { command, localOptions } from './host.mjs';
+import { validId } from './wake.mjs';
+
+function failure(code) {
+  return Object.assign(new Error(code), { code });
+}
+
+const present = value => typeof value === 'string' && Boolean(value.trim());
+const commandRequest = 'item/commandExecution/requestApproval';
+const fileRequest = 'item/fileChange/requestApproval';
+
+// Only server-provided details from this turn. Never read files to build a diff.
+function approvalDetails(method, params, item) {
+  const { reason, availableDecisions } = params;
+  if (!present(params.itemId) || (reason != null && typeof reason !== 'string') ||
+      params.grantRoot != null || params.additionalPermissions != null ||
+      params.networkApprovalContext != null || params.proposedNetworkPolicyAmendments != null ||
+      (availableDecisions != null && (!Array.isArray(availableDecisions) ||
+        !availableDecisions.includes('accept')))) return;
+  const explanation = reason ? { reason } : {};
+  if (method === commandRequest) {
+    // Separate callback IDs can represent sandbox retries or subcommands.
+    if ((params.kind != null && params.kind !== 'command') || params.approvalId != null ||
+        (params.environmentId != null && params.environmentId !== 'local') ||
+        (item && item.type !== 'commandExecution')) return;
+    const command = params.command ?? item?.command, cwd = params.cwd ?? item?.cwd;
+    if (!present(command) || !present(cwd) || (item && (item.command !== command || item.cwd !== cwd))) return;
+    return { kind: 'command', command, cwd, ...explanation };
+  }
+  if (method !== fileRequest || item?.type !== 'fileChange' ||
+      !Array.isArray(item.changes) || !item.changes.length) return;
+  const files = new Set(), changes = [];
+  for (const change of item.changes) {
+    const { path, kind, diff } = change ?? {};
+    if (!present(path) || !present(diff) || !['add', 'delete', 'update'].includes(kind?.type)) return;
+    const moved = kind.move_path;
+    if (moved != null && (kind.type !== 'update' || !present(moved))) return;
+    files.add(path);
+    if (moved) files.add(moved);
+    const label = { add: '新增', delete: '删除', update: '修改' }[kind.type];
+    changes.push(label + ' ' + path + (moved ? ' → ' + moved : '') + '\n' + diff);
+  }
+  return { kind: 'file', files: [...files], changes: changes.join('\n\n'), ...explanation };
+}
+
+export async function sendTurn(threadId, text, { signal, onStatus, onApproval } = {}) {
+  if (!validId(threadId) || typeof text !== 'string' || !text.trim()) throw failure('invalid_input');
+  if (signal?.aborted) throw failure('aborted');
+
+  // The official proxy speaks raw WebSocket bytes. Using its pipes also works
+  // on Windows where Node's net.connect(path) can select named pipes.
+  const home = localOptions.env.CODEX_HOME;
+  const socket = join(home, 'app-server-control', 'app-server-control.sock');
+  const proxy = spawn(command, ['app-server', 'proxy', '--sock', socket], {
+    ...localOptions, stdio: ['pipe', 'pipe', 'ignore']
+  });
+  const pipe = Duplex.from({ readable: proxy.stdout, writable: proxy.stdin });
+  const clientId = randomUUID();
+  let ws;
+  try {
+    // createConnection supplies the existing local pipe. No TCP connection.
+    ws = new WebSocket('ws://localhost/', {
+      createConnection: () => pipe, perMessageDeflate: false, followRedirects: false
+    });
+    return await new Promise((resolve, reject) => {
+      let done = false, sent = false, turnId, answer, matched = false, lastStatus;
+      let expected = 1;
+      const early = [];
+      const items = new Map(), approvals = new Map(), seen = new Set();
+
+      function finish(code) {
+        if (done) return;
+        done = true;
+        clearTimeout(handshake);
+        signal?.removeEventListener('abort', abort);
+        for (const id of approvals.keys()) dismiss(id);
+        if (code) reject(failure(code));
+        else resolve(answer);
+      }
+      const abort = () => finish('aborted');
+      const lost = () => finish(sent ? 'unconfirmed' : 'host_unavailable');
+      const handshake = setTimeout(lost, 20000);
+      signal?.addEventListener('abort', abort, { once: true });
+      proxy.once('error', lost);
+      proxy.once('exit', lost);
+      pipe.on('error', lost);
+      ws.on('error', lost);
+      ws.once('close', lost);
+
+      function send(method, params, id) {
+        ws.send(JSON.stringify({ jsonrpc: '2.0', method, params, id }));
+      }
+
+      function status(value) {
+        if (lastStatus === value) return;
+        lastStatus = value;
+        onStatus?.(value);
+      }
+
+      function dismiss(id) {
+        const pending = approvals.get(id);
+        if (!pending) return;
+        approvals.delete(id);
+        pending.controller.abort();
+      }
+
+      function dismissItem(itemId, changed = false) {
+        for (const [id, pending] of approvals) {
+          if (pending.itemId !== itemId) continue;
+          dismiss(id);
+          if (changed) status('desktop_only');
+        }
+      }
+
+      async function review(id, method, params) {
+        if (seen.has(id)) return;
+        seen.add(id);
+        status('approval_required');
+        if (done || typeof onApproval !== 'function') return;
+        if (!matched || params.turnId !== turnId ||
+            (!Number.isSafeInteger(id) && !present(id))) return status('desktop_only');
+        const details = approvalDetails(method, params, items.get(params.itemId));
+        if (!details) return status('desktop_only');
+        const controller = new AbortController();
+        approvals.set(id, { itemId: params.itemId, controller });
+        let decision;
+        try {
+          decision = await onApproval(details, controller.signal);
+        } catch {
+          // An expired or disconnected phone makes no decision.
+        }
+        if (done || controller.signal.aborted) return;
+        if (decision !== 'accept' && decision !== 'decline') {
+          dismiss(id);
+          return status('desktop_only');
+        }
+        // Only this JSON-RPC request can be answered, once. Never relay an
+        // arbitrary object, session grant, policy amendment or cancellation.
+        ws.send(JSON.stringify({ jsonrpc: '2.0', id, result: { decision } }));
+      }
+
+      function reply({ id, result, error }) {
+        if (id !== expected) return;
+        expected++;
+        if (id === 1) {
+          if (!result?.codexHome || relative(home, result.codexHome)) return lost();
+          send('initialized', {});
+          send('thread/resume', { threadId, excludeTurns: true }, 2);
+        } else if (id === 2) {
+          if (error?.code === -32600 && /already has an active writer/i.test(error.message)) {
+            return finish('thread_in_use');
+          }
+          if (result?.thread?.id !== threadId) return finish('resume_failed');
+          // turn/start can steer a busy thread. Don't attach to an existing turn.
+          if (result.thread.status?.type === 'active') return finish('thread_busy');
+          if (result.thread.status?.type !== 'idle') return finish('resume_failed');
+          sent = true;
+          send('turn/start', {
+            threadId, clientUserMessageId: clientId, input: [{ type: 'text', text }]
+          }, 3);
+        } else if (id === 3) {
+          if (error) return finish('turn_failed');
+          turnId = result?.turn?.id;
+          if (!turnId) return lost();
+          clearTimeout(handshake);
+          status('running');
+          for (const message of early) event(message);
+          early.length = 0;
+        }
+      }
+
+      function event({ method, params, id }) {
+        if (done || !sent || params?.threadId !== threadId) return;
+        if (id === undefined && !['thread/status/changed', 'item/started', 'item/completed',
+          'item/fileChange/patchUpdated', 'serverRequest/resolved', 'turn/completed'].includes(method)) return;
+        // Notifications can overtake the response to turn/start.
+        if (!turnId) {
+          early.push({ method, params, id });
+          return;
+        }
+        if (id !== undefined) {
+          if (params.turnId == null || params.turnId === turnId) {
+            void review(id, method, params).catch(lost);
+          }
+          return;
+        }
+        if (method === 'serverRequest/resolved') {
+          seen.add(params.requestId);
+          dismiss(params.requestId);
+          return;
+        }
+        if (method === 'thread/status/changed') {
+          const flags = params.status?.activeFlags;
+          if (flags?.includes('waitingOnApproval') || flags?.includes('waitingOnUserInput')) {
+            if (lastStatus !== 'desktop_only') status('approval_required');
+          } else if (params.status?.type === 'active') {
+            status('running');
+          }
+          return;
+        }
+        if (method !== 'turn/completed' && params.turnId !== turnId) return;
+        if (method === 'item/started') {
+          const { item } = params;
+          if (item.status === 'inProgress' && ['commandExecution', 'fileChange'].includes(item.type)) {
+            dismissItem(item.id, true);
+            items.set(item.id, item);
+          }
+        } else if (method === 'item/fileChange/patchUpdated') {
+          const item = items.get(params.itemId);
+          if (item?.type !== 'fileChange') return;
+          // An already displayed patch must never authorize different edits.
+          dismissItem(item.id, true);
+          item.changes = params.changes;
+        } else if (method === 'item/completed') {
+          const { item } = params;
+          dismissItem(item.id);
+          items.delete(item.id);
+          if (item.type === 'userMessage') {
+            if (item.clientId !== clientId) return finish('unconfirmed');
+            matched = true;
+          }
+          if (item.type !== 'agentMessage') return;
+          // Some providers omit phase. Only consider the last completed
+          // assistant item and never return deltas, commentary or tool data.
+          const terminal = item.phase == null || item.phase === 'final_answer';
+          const display = item.moderation?.display?.mode;
+          answer = terminal && !item.delivery && !item.moderation?.moderated &&
+            (!display || display === 'show') ? item.text : undefined;
+        } else if (params.turn?.id === turnId) {
+          if (params.turn.status === 'interrupted') return finish('interrupted');
+          if (params.turn.status !== 'completed') return finish('turn_failed');
+          if (!matched) return finish('unconfirmed');
+          finish(typeof answer === 'string' && answer.trim() ? null : 'no_reply');
+        }
+      }
+
+      ws.once('open', () => {
+        if (!done) send('initialize', { clientInfo: { name: 'cloud_dot', version: '1' } }, 1);
+      });
+      ws.on('message', (data, binary) => {
+        if (done) return;
+        try {
+          if (binary) return lost();
+          const msg = JSON.parse(data);
+          if (msg.method) event(msg);
+          else reply(msg);
+        } catch {
+          lost();
+        }
+      });
+    });
+  } finally {
+    ws?.terminate();
+    pipe.destroy();
+    if (proxy.pid && proxy.exitCode === null && proxy.signalCode === null) proxy.kill();
+  }
+}

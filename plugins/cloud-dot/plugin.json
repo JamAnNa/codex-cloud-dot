@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "cloud-dot",
-  "version": "1.12.3",
-  "description": "连接器加载时自动启动或复用本机 Codex 共享服务，支持对话唤醒自检。手机配对尚未开放。",
+  "version": "1.12.4",
+  "description": "手机扫码配对一条 Codex 对话，收发消息并确认本轮命令与文件变更。",
   "author": {
     "name": "JamAnNa"
   },
@@ -13,8 +13,8 @@
     "com.openai": {
       "interface": {
         "displayName": "Cloud DOT",
-        "shortDescription": "检查本机连接器与 Codex 对话唤醒能力",
-        "defaultPrompt": ["检查 Cloud DOT 的连接状态。"]
+        "shortDescription": "配对手机与电脑上的 Codex 对话",
+        "defaultPrompt": ["开启 Cloud DOT 配对。", "检查 Cloud DOT 的连接状态。"]
       }
     }
   }
