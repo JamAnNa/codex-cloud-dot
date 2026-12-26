@@ -24,7 +24,7 @@ function database(op, value) {
 const store = {get: () => database('get'), put: v => database('put', v), remove: () => database('delete')};
 const ui = mount({
   onScan: () => scanner.start(), onCancelScan: () => scanner.stop(),
-  onLink: value => phone.pair(value), onDisconnect: () => phone.disconnect(),
+  onLink: value => phone.pair(value, {manual: true}), onDisconnect: () => phone.disconnect(),
   onRetry: () => phone.retry(), onSend: text => phone.submit(text),
   onSelect: id => phone.select(id), onCreate: id => phone.create(id),
   onSearch: query => phone.search(query), onMoreThreads: () => phone.more(),
@@ -36,5 +36,11 @@ const phone = createPhone({origin: location.origin, ui, store, socket: url => ne
 window.addEventListener('pagehide', () => { scanner.stop(); phone.suspend(); });
 window.addEventListener('pageshow', event => { if (event.persisted) phone.retry(); });
 window.addEventListener('online', () => phone.retry());
+window.addEventListener('hashchange', () => {
+  if (!location.hash) return;
+  const value = location.href;
+  history.replaceState(null, '', '/');
+  void phone.pair(value);
+});
 void phone.init(invite).catch(() => ui.toast('连接初始化失败，请刷新后重新扫码。'));
 invite = null;

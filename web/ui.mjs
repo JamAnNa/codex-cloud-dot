@@ -34,7 +34,7 @@ export function mount(handlers) {
   }
 
   function refresh() {
-    reason('pair', link.value.trim() ? '' : '请先输入电脑上生成的配对链接。')
+    reason('pair', link.value.trim() ? '' : '请先粘贴手机邀请链接。')
     let blocked = ''
     if (!view.canSend) {
       blocked = view.phase === 'connecting' ? '正在连接电脑，请等连接成功后再发送。'
@@ -61,7 +61,11 @@ export function mount(handlers) {
     el('code').textContent = pairing ? (code || '') : ''
     el('code').hidden = !pairing || !code
     el('pairing-detail').textContent = pairing ? (detail || '') : ''
-    el('problem').hidden = !detail || pairing || inChat
+    el('pairing-title').textContent = code ? '请在电脑上确认' : '正在连接电脑'
+    el('pairing-guide').hidden = !pairing || !code
+    const manualError = next.manual && !inChat && phase === 'error' && detail
+    showLinkError(manualError || '')
+    el('problem').hidden = !detail || pairing || inChat || !!manualError
     el('problem').textContent = el('problem').hidden ? '' : detail
     el('retry').hidden = !retry
     el('connection').hidden = !inChat || (phase === 'online' && (!detail || next.canSend))
@@ -513,14 +517,23 @@ export function mount(handlers) {
     handlers.onDisconnect()
   }
   el('retry').onclick = () => handlers.onRetry()
-  link.oninput = refresh
+  function showLinkError(message) {
+    el('link-error').hidden = !message
+    el('link-error').textContent = message
+    if (message) link.setAttribute('aria-invalid', 'true')
+    else link.removeAttribute('aria-invalid')
+  }
+  link.oninput = () => {
+    showLinkError('')
+    el('problem').hidden = true
+    el('problem').textContent = ''
+    refresh()
+  }
   draft.oninput = refresh
   el('link-form').onsubmit = event => {
     event.preventDefault()
     const value = link.value.trim()
     if (!value || view.paired || view.phase === 'pairing') return
-    link.value = ''
-    refresh()
     handlers.onLink(value)
   }
   el('composer').onsubmit = event => {

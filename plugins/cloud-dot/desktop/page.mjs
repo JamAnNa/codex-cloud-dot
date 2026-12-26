@@ -6,7 +6,7 @@ const dialog = el('revoke-dialog')
 const restart = '请回到电脑上的 Codex，发送「开启 Cloud DOT 配对」，再打开新返回的本地链接。'
 const stages = {
   connecting: ['正在连接', '将手机与这台电脑配对', '请保持电脑联网，并让 Codex 继续运行。'],
-  offering: ['等待扫码', '将手机与这台电脑配对', '用手机系统相机扫码，或在 Cloud DOT 手机网页中输入配对链接。'],
+  offering: ['等待扫码', '将手机与这台电脑配对', '用手机扫码，或点击下方「复制手机邀请链接」。浏览器地址栏里的本机地址只供电脑使用。'],
   confirm: ['等待确认', '确认设备授权', '请核对两端数字并阅读授权范围。批准后，手机将能访问当前 Codex 用户的全部对话。'],
   paired: ['已配对', '设备已配对', '手机首次打开时会进入发起配对的对话，也可以切换项目和对话。请保持电脑唤醒、联网，并让 Codex 继续运行。'],
   pending: ['正在提交', '设备配对', '正在等待本机 Codex 确认本次操作。'],
@@ -143,7 +143,7 @@ el('copy').onclick = async () => {
   const link = state.link
   try {
     await navigator.clipboard.writeText(link)
-    if (state.link === link) feedback('已复制配对链接，请仅在自己的手机上使用。')
+    if (state.link === link) feedback('已复制手机邀请链接，请在自己的手机上打开。')
   } catch {
     if (state.link === link) feedback('浏览器不允许复制。请用手机系统相机直接扫描二维码。')
   }

@@ -144,6 +144,9 @@ details li::marker { color: var(--clay); }
   border-radius: 8px;
 }
 .link-row { display: flex; gap: 9px; margin-top: 10px; }
+#link-error { margin: 10px 0 0; color: #943c24; text-align: left; font-size: .9rem; }
+#link[aria-invalid="true"] { border-color: #b84d2d; }
+#link::placeholder { font-size: .83rem; }
 input {
   color: var(--ink);
   min-width: 0;
@@ -289,6 +292,9 @@ body.in-chat {
 }
 [role="tooltip"] { display: none; position: absolute; bottom: calc(100% + 8px); right: 0; z-index: 1; }
 button[aria-disabled="true"]:is(:hover, :focus) + [role="tooltip"] { display: block; }
+@media (hover: none) {
+  #pair[aria-disabled="true"]:hover:not(:focus-visible) + [role="tooltip"] { display: none; }
+}
 #toast { position: fixed; bottom: max(16vh, 105px); left: 50%; transform: translateX(-50%); }
 
 dialog {

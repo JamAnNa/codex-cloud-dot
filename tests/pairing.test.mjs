@@ -43,6 +43,28 @@ test('room, role and integrity are checked without revealing user input', async 
   await assert.rejects(openFrame(identity,'phone',frame));
 });
 
+test('manual invite distinguishes desktop links, check digits and truncated or foreign links',async()=>{
+  const token=secret();
+  const link=origin+'/#pair='+token;
+  let view;
+  const phone=createPhone({origin,ui:{render:v=>{view=v;}},store:{},socket:()=>assert.fail('no network')});
+  for (const [value,pattern] of [
+    ['http://127.0.0.1:10000/#grant='+token,/电脑管理地址/],
+    ['123456',/六位数字/],
+    [origin+'/',/不完整/],
+    [link.slice(0,-2),/不完整/],
+    ['https://wrong.invalid/#pair='+token,/完整手机邀请/]
+  ]) {
+    await phone.pair(value,{manual:true});
+    assert.equal(view.phase,'error');
+    assert.equal(view.manual,true);
+    assert.match(view.detail,pattern);
+    assert.ok(!view.detail.includes(token));
+  }
+  assert.equal(parseInvite('  <'+link+'> ',origin),token);
+  assert.equal(parseInvite('[邀请]('+link+')',origin),token);
+});
+
 test('pair, verify, exchange, single approval, reconnect and revoke', {skip: !process.env.DOT_LIVE_TEST, timeout:55000},async()=>{
   let bound, selected, prompts=0, accepted=0, view, socket, session, approval;
   const thread=randomUUID();
@@ -75,7 +97,11 @@ test('pair, verify, exchange, single approval, reconnect and revoke', {skip: !pr
     await until(()=>desktop.state().phase==='offering','relay desktop join');
     const invite=await (await control({action:'status'})).json();
     assert.ok(invite.qr.startsWith('data:image/gif'));
-    await phone.init(invite.link);
+    await phone.init();
+    await phone.pair(desktop.url,{manual:true});
+    assert.equal(view.phase,'error');
+    assert.match(view.detail,/电脑管理地址/);
+    await phone.pair(invite.link,{manual:true});
     await until(()=>!!view?.code,'pair challenge');
     assert.equal(phone.submit('must not send'),false);
     assert.equal((await control({action:'approve',code:'000000'})).status,400);

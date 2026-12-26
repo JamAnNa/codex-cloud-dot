@@ -16,6 +16,13 @@ const failures = {
   turn_failed:'本轮未完成，请在电脑端查看原因。'
 };
 const uncertain = '未能确认结果，请先查看电脑端，避免重复发送。';
+const inviteIssues = {
+  desktop_link: '这是电脑管理地址，只能在电脑上打开。请在电脑配对页点击「复制手机邀请链接」，再粘贴到这里。',
+  comparison_code: '六位数字只用于核对。这里需要粘贴电脑配对页复制的手机邀请链接。',
+  incomplete_link: '邀请链接不完整。请从电脑配对页重新复制整条链接，保留 #pair= 后面的内容。',
+  invalid_key: '邀请内容有误。请从电脑配对页重新复制完整的手机邀请链接。',
+  invalid_link: '请粘贴以 https://dot.edai.work/#pair= 开头的完整手机邀请链接。'
+};
 
 export function createPhone({ origin, ui, store, socket }) {
   let channel, client, challenge, pairing, saved, phase = 'unpaired', code;
@@ -130,14 +137,14 @@ export function createPhone({ origin, ui, store, socket }) {
     ui.hideApproval();
   }
 
-  function render(next, detail = '') {
+  function render(next, detail = '', manual = false) {
     phase = next;
     const navigating = Boolean(switching);
     const working = Boolean(pending || busy || approval);
     if (isDevice() && phase === 'online' && !detail && !selected && !navigating) {
       detail = '请从对话列表选择项目和对话，或新建对话。';
     }
-    ui.render({ phase, detail, code, device: isDevice() && !lockNotice, navigating,
+    ui.render({ phase, detail, manual, code, device: isDevice() && !lockNotice, navigating,
       working, paired: Boolean(saved), canSend: Boolean(saved) &&
       phase === 'online' && connected && !working && !navigating && (!isDevice() || !!selected) });
   }
@@ -183,7 +190,6 @@ export function createPhone({ origin, ui, store, socket }) {
       if (ttl <= 0) return expired();
       timer = setTimeout(expired, ttl);
     }
-    render(pairing ? 'pairing' : 'connecting', '正在连接电脑…');
     channel = connect({ url: new URL('/ws', origin).href.replace(/^https:/, 'wss:'),
       role: 'phone', socket, identity: (saved || pairing).identity,
       onError(reason) {
@@ -193,7 +199,8 @@ export function createPhone({ origin, ui, store, socket }) {
       },
       onPeer(present) {
         lost();
-        if (pairing) render('pairing', present ? '正在核对配对信息…' : '未找到电脑，请检查配对码是否过期，或重新扫码。');
+        if (pairing) render('pairing', present ? '正在核对配对信息…' :
+          '电脑暂未响应。请保持电脑在线。若邀请已超过 3 分钟，请取消后在电脑上生成新邀请。');
         else render(present ? 'connecting' : 'offline', present ?
           '正在验证连接…' : isDevice() ? '电脑暂时离线。请保持 Codex 运行，恢复后会自动连接。' : '电脑暂时离线，请保持 Codex 运行。');
       },
@@ -288,18 +295,27 @@ export function createPhone({ origin, ui, store, socket }) {
         }
       }
     });
+    render(pairing ? 'pairing' : 'connecting', '正在连接电脑…');
   }
 
-  async function pair(value) {
+  async function pair(value, {manual = false} = {}) {
     if (saved || pairing) return;
     const ticket = ++generation;
+    let identity;
     try {
-      const identity = await credentials(parseInvite(value.trim(), origin));
-      if (ticket !== generation) return;
+      identity = await credentials(parseInvite(value.trim(), origin));
+    } catch (error) {
+      if (ticket === generation) render('error', inviteIssues[error.message] || inviteIssues.invalid_link, manual);
+      return;
+    }
+    if (ticket !== generation) return;
+    try {
       pairing = {identity, next: secret(), expiresAt: Date.now() + 180000};
       attach();
     } catch {
-      if (ticket === generation) render('error', '链接无效，请扫描 Cloud DOT 的配对二维码。');
+      clearTimeout(timer);
+      pairing = null;
+      render('error', '连接未能建立，请检查网络后重试。', manual);
     }
   }
 

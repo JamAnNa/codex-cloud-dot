@@ -41,17 +41,18 @@
           <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true">
             <path d="m10 14 4-4m-3-3 3-3a4.3 4.3 0 0 1 6 6l-3 3M7 11l-3 3a4.3 4.3 0 0 0 6 6l3-3"/>
           </svg>
-          输入配对链接
+          输入手机邀请链接
         </summary>
         <form id="link-form" autocomplete="off">
-          <label for="link">粘贴电脑上生成的配对链接，请勿发给他人。</label>
+          <label for="link">在电脑配对页点「复制手机邀请链接」，粘贴到这里。邀请 3 分钟内有效。</label>
           <div class="link-row">
-            <input id="link" type="text" dir="ltr" autocomplete="off" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="配对链接">
+            <input id="link" type="text" dir="ltr" autocomplete="off" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="https://dot.edai.work/#pair=…" aria-describedby="link-error">
             <span class="action">
               <button id="pair" type="submit" aria-disabled="true" aria-describedby="pair-reason">配对</button>
-              <span id="pair-reason" role="tooltip">请先输入配对链接。</span>
+              <span id="pair-reason" role="tooltip">请先粘贴手机邀请链接。</span>
             </span>
           </div>
+          <p id="link-error" role="alert" hidden></p>
         </form>
       </details>
       <details>
@@ -73,7 +74,7 @@ codex plugin add cloud-dot@jamanna-cloud-dot</code></pre>
             </details>
           </li>
           <li>打开要在手机上首先查看的对话，发送「开启 Cloud DOT 配对」。</li>
-          <li>在电脑上打开返回的本地链接，用手机在 3 分钟内扫码。</li>
+          <li>在电脑上打开 Codex 返回的本机管理地址。在页面中扫码或点「复制手机邀请链接」，用手机在 3 分钟内打开邀请。</li>
           <li>核对两端数字和电脑上显示的授权范围。确认后，手机就能访问该用户的全部对话。设备配对持续有效，直到主动解除。</li>
         </ol>
       </details>
@@ -83,7 +84,7 @@ codex plugin add cloud-dot@jamanna-cloud-dot</code></pre>
       <h1 id="pairing-title">请在电脑上确认</h1>
       <p id="pairing-detail" role="status"></p>
       <p id="code" hidden></p>
-      <p class="intro">请核对手机和电脑上的数字。数字一致再确认，不一致请取消配对。</p>
+      <p class="intro" id="pairing-guide" hidden>两端数字一致时，在电脑上批准。数字不一致请取消配对。</p>
       <button id="cancel-pairing" type="button" class="outline full">取消配对</button>
     </section>
   </main>
