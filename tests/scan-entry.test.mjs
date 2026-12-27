@@ -13,7 +13,7 @@ import { mount } from '../web/ui.mjs';
 const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
 const payload = 'cloud-dot:pair:v1:' + 'A'.repeat(43);
 const packages = {
-  version: '1.12.15',
+  version: '1.12.16',
   hashes: {
     'win-x64': 'a'.repeat(64), 'win-arm64': 'b'.repeat(64),
     'darwin-x64': 'c'.repeat(64), 'darwin-arm64': 'd'.repeat(64),
@@ -97,13 +97,22 @@ function photo() {
 function checkInstallCommand(line, shell) {
   const windows = shell !== 'unix';
   assert.doesNotMatch(line, /[\r\n\u2028\u2029]/);
-  assert.match(line, /https:\/\/example\.org\/install\/cloud-dot-1\.12\.15-/);
+  assert.match(line, /https:\/\/example\.org\/install\/cloud-dot-1\.12\.16-/);
   assert.doesNotMatch(line, /https?:\/\/(?!example\.org\/install\/)|https?:\/\/[^\s'"]*[?#]/i);
   assert.doesNotMatch(line, /ignore=|private-info|#old/);
   assert.doesNotMatch(line, /github|\b(?:git|node|npm|npx)\b/i);
   assert.doesNotMatch(line, /\|\s*(?:\/bin\/)?(?:sh|bash|zsh|pwsh|powershell|iex|invoke-expression)\b/i);
-  assert.match(line, /\bcodex plugin marketplace add\b/);
-  assert.match(line, /\bcodex plugin add cloud-dot@jamanna-cloud-dot\b/);
+  if (windows) {
+    assert.match(line, /Get-Command codex\.exe/);
+    assert.match(line, /Get-AppxPackage -Name OpenAI\.Codex/);
+    assert.ok(line.indexOf('& $c plugin add --help') > 0);
+    assert.ok(line.indexOf('& $c plugin add --help') < line.indexOf('curl.exe'));
+    assert.match(line, /& \$c plugin marketplace add \$d/);
+    assert.match(line, /& \$c plugin add cloud-dot@jamanna-cloud-dot\b/);
+  } else {
+    assert.match(line, /\bcodex plugin marketplace add\b/);
+    assert.match(line, /\bcodex plugin add cloud-dot@jamanna-cloud-dot\b/);
+  }
   for (const [target, sha] of Object.entries(packages.hashes)) {
     if (target.startsWith('win-') !== windows) continue;
     const digest = line.split(target)[1]?.match(/[a-f0-9]{64}/i)?.[0];

@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { secret } from './link.mjs';
 
-const uri = 'ui://cloud-dot/pair-v1-12-15.html';
+const uri = 'ui://cloud-dot/pair-v1-12-16.html';
 const mimeType = 'text/html;profile=mcp-app';
 const resource = { uri, name: '配对', title: '配对', mimeType };
 const readTool = 'cloud_dot_settings_read';

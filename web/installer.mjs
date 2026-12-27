@@ -33,6 +33,12 @@ export function installCommand(platform, assets, origin) {
   // Single quotes inside the PowerShell command also allow invoking it from CMD.
   const script = [
     "& { $ErrorActionPreference='Stop';",
+    "$c=(Get-Command codex.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source;",
+    "if (!$c -and (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue)) {",
+    "$app=Get-AppxPackage -Name OpenAI.Codex -ErrorAction SilentlyContinue | Where-Object { $_.PackageFamilyName -eq 'OpenAI.Codex_2p2nqsd0c76g0' } | Select-Object -First 1;",
+    "if ($app.InstallLocation) { $c=Join-Path $app.InstallLocation 'app\\resources\\codex.exe' } };",
+    "if (!$c -or !(Test-Path -LiteralPath $c -PathType Leaf)) { throw '未找到 Codex。请安装或更新 Codex 桌面版后重新打开终端，或将 codex.exe 加入 PATH 再试。' };",
+    "& $c plugin add --help > $null; if ($LASTEXITCODE) { throw '当前 Codex 不支持插件，请更新 Codex 后重试。' };",
     "$d=Join-Path $env:USERPROFILE '.cloud-dot-market';",
     "if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') {",
     "$p='win-arm64'; $h='" + hash('win-arm64') + "' } else {",
@@ -44,7 +50,7 @@ export function installCommand(platform, assets, origin) {
     "if ([BitConverter]::ToString($sum).Replace('-','') -ne $h) { throw 'Cloud DOT checksum mismatch' };",
     "New-Item -ItemType Directory -Force -Path $d | Out-Null;",
     "tar.exe -xzf $f -C $d; if ($LASTEXITCODE) { throw 'Cloud DOT extraction failed' };",
-    "codex plugin marketplace add $d; if ($LASTEXITCODE) { throw 'Could not add Cloud DOT marketplace' }; codex plugin add cloud-dot@jamanna-cloud-dot; if ($LASTEXITCODE) { throw 'Could not install Cloud DOT' }",
+    "& $c plugin marketplace add $d; if ($LASTEXITCODE) { throw 'Could not add Cloud DOT marketplace' }; & $c plugin add cloud-dot@jamanna-cloud-dot; if ($LASTEXITCODE) { throw 'Could not install Cloud DOT' }",
     "} finally { Remove-Item -LiteralPath $f } }"
   ].join(' ')
   return platform === 'cmd' ? 'powershell.exe -NoProfile -Command "' + script + '"' : script

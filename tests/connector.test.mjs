@@ -14,10 +14,11 @@ const handshake = [
 ];
 
 function run(lines) {
-  // Exercise missing-CLI behavior without reaching any installed daemon.
+  // No PATH executable or per-user Windows app registration in this fixture.
+  // Node can otherwise inherit USERPROFILE on Windows even with an explicit env.
   const reply = spawnSync(process.execPath, [server], {
     input: lines.join('\n') + '\n', timeout: 10000, encoding: 'utf8', windowsHide: true,
-    env: { PATH: '', SystemRoot: process.env.SystemRoot || '', CODEX_HOME: join(tmpdir(), randomUUID()) }
+    env: { PATH: '', USERPROFILE: '', SystemRoot: process.env.SystemRoot || '', CODEX_HOME: join(tmpdir(), randomUUID()) }
   });
   assert.equal(reply.status, 0, reply.stderr || reply.error?.message);
   assert.equal(reply.stderr, '');
