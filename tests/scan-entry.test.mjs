@@ -23,7 +23,7 @@ function mockGlobal(t, key, value) {
 }
 
 // In-memory markup and canvas fixtures only. No browser, camera or network.
-function fixture(t, codes) {
+function fixture(t, codes, device = {}) {
   const nodes = new Map();
   for (const [tag, id] of html.matchAll(/<[^>]*\sid="([^"]+)"[^>]*>/g)) {
     nodes.set(id, {
@@ -49,7 +49,7 @@ function fixture(t, codes) {
     if (!file.width) throw Error('unsupported image');
     return file;
   });
-  mockGlobal(t, 'navigator', { mediaDevices: {
+  mockGlobal(t, 'navigator', { ...device, mediaDevices: {
     async getUserMedia() { throw new DOMException('blocked', 'NotAllowedError'); }
   } });
   const ui = mount({
@@ -82,6 +82,84 @@ function photo() {
     }
   }
   return { width, height, data, close() { this.closed = true; } };
+}
+
+const unixInstall = 'codex plugin marketplace add JamAnNa/codex-cloud-dot --ref main && codex plugin add cloud-dot@jamanna-cloud-dot';
+const windowsInstall = `cmd.exe /d /c "${unixInstall}"`;
+
+test('desktop install starts hidden and targets the published plugin without a deep link', () => {
+  const read = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
+  const market = read('../.agents/plugins/marketplace.json');
+  const plugin = read('../plugins/cloud-dot/plugin.json');
+  assert.ok(market.plugins.some(p => p.name === plugin.name));
+  assert.ok(unixInstall.endsWith(`codex plugin add ${plugin.name}@${market.name}`));
+  assert.match(html, /<button\b(?=[^>]*\sid="desktop-install")[^>]*\shidden\b/);
+  assert.match(html, /<dialog\b[^>]*\sid="install-dialog"/);
+  assert.doesNotMatch(html, /codex:\/\/plugins\/install\//);
+});
+
+for (const [name, device, expected] of [
+  ['Windows', { platform: 'Win32', maxTouchPoints: 10 }, windowsInstall],
+  ['macOS', { platform: 'MacIntel' }, unixInstall],
+  ['Linux', { userAgentData: { platform: 'Linux', mobile: false } }, unixInstall]
+]) {
+  test(name + ' opens a single install command and copies only on request', async t => {
+    const writes = [];
+    const clipboard = { async writeText(text) { writes.push(text); } };
+    const { el } = fixture(t, [], { ...device, clipboard });
+    assert.equal(el('desktop-install').hidden, false);
+    assert.equal(el('install-dialog').open, false);
+    el('desktop-install').onclick();
+    assert.equal(el('install-dialog').open, true);
+    assert.equal(el('install-command').textContent, expected);
+    assert.deepEqual(writes, []);
+    await el('copy-install').onclick();
+    assert.deepEqual(writes, [expected]);
+    assert.match(el('install-status').textContent, /已复制|复制成功/);
+    el('close-install').onclick();
+    assert.equal(el('install-dialog').open, false);
+  });
+}
+
+test('switching the install platform updates both displayed and copied commands', async t => {
+  const writes = [];
+  const clipboard = { async writeText(text) { writes.push(text); } };
+  const { el } = fixture(t, [], { platform: 'Win32', clipboard });
+  el('desktop-install').onclick();
+  el('install-unix').onclick();
+  assert.equal(el('install-command').textContent, unixInstall);
+  const pendingCopy = el('copy-install').onclick();
+  el('install-windows').onclick();
+  await pendingCopy;
+  assert.equal(el('install-command').textContent, windowsInstall);
+  assert.doesNotMatch(el('install-status').textContent, /已复制|复制成功/);
+  await el('copy-install').onclick();
+  assert.deepEqual(writes, [unixInstall, windowsInstall]);
+});
+
+test('denied clipboard permission keeps the command visible with manual copy instructions', async t => {
+  const clipboard = { async writeText() { throw new DOMException('blocked', 'NotAllowedError'); } };
+  const { el } = fixture(t, [], { platform: 'MacIntel', clipboard });
+  el('desktop-install').onclick();
+  await el('copy-install').onclick();
+  assert.equal(el('install-dialog').open, true);
+  assert.equal(el('install-command').textContent, unixInstall);
+  assert.match(el('install-status').textContent, /剪贴板.*(?:手动|选中).*复制/);
+});
+
+for (const [name, device] of [
+  ['Android', { platform: 'Linux armv8l', userAgent: 'Android Mobile' }],
+  ['mobile UA hints', { userAgentData: { mobile: true, platform: 'Linux' } }],
+  ['iPhone', { platform: 'iPhone', userAgent: 'iPhone' }],
+  ['iPad desktop mode', { platform: 'MacIntel', maxTouchPoints: 5 }],
+  ['unknown device', {}]
+]) {
+  test(name + ' keeps pairing controls without the desktop install button', t => {
+    const { el } = fixture(t, [], device);
+    assert.equal(el('desktop-install').hidden, true);
+    assert.equal(el('scan').hidden, false);
+    assert.equal(el('album').hidden, false);
+  });
 }
 
 test('camera denial leads to local album decoding and a six-digit confirmation', async t => {

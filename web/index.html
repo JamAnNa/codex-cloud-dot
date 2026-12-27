@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-  <meta name="application-version" content="1.12.12">
+  <meta name="application-version" content="1.12.14">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#171717" media="(prefers-color-scheme: dark)">
@@ -58,6 +58,12 @@
     <section id="start" aria-labelledby="start-title">
       <h1 id="start-title">连接电脑上的 Codex</h1>
       <p class="intro">在电脑的 Codex 插件中打开 Cloud DOT，点击「配对」。扫码后，在电脑上核对六位码并确认。</p>
+      <button id="desktop-install" class="primary full" type="button" aria-haspopup="dialog" aria-controls="install-dialog" hidden>
+        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 3v12m-5-5 5 5 5-5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>
+        </svg>
+        安装 Cloud DOT 插件
+      </button>
       <p id="problem" class="notice" role="alert" hidden></p>
       <button type="button" id="scan" class="primary full">
         <svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true">
@@ -168,6 +174,31 @@ codex plugin add cloud-dot@jamanna-cloud-dot</code></pre>
       </span>
     </form>
   </main>
+
+  <dialog id="install-dialog" aria-labelledby="install-title" aria-describedby="install-instructions">
+    <div class="install-heading">
+      <h2 id="install-title">安装 Cloud DOT</h2>
+      <button id="close-install" class="icon" type="button" aria-label="关闭安装说明">
+        <svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+      </button>
+    </div>
+    <div class="install-platform" role="group" aria-label="终端系统">
+      <button type="button" id="install-windows" aria-pressed="false">Windows</button>
+      <button type="button" id="install-unix" aria-pressed="false">macOS / Linux</button>
+    </div>
+    <p id="install-instructions"></p>
+    <pre><code id="install-command" tabindex="0" dir="ltr"></code></pre>
+    <button id="copy-install" type="button" class="primary full" autofocus>
+      <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="8" y="8" width="13" height="13" rx="3"/>
+        <path d="M4 15a2 2 0 0 1-1-2V6a3 3 0 0 1 3-3h7a2 2 0 0 1 2 1"/>
+      </svg>
+      复制安装命令
+    </button>
+    <p id="install-status" role="status"></p>
+    <p class="install-next">需要支持插件的 Codex CLI、Git 和 Node.js 18 或更高版本。如果终端提示找不到命令，请先安装对应工具，重新打开终端后再试。</p>
+    <p>安装后，在 Codex 的「插件」中打开 Cloud DOT，将「中转服务器」设为本页的站点地址，保存后点「配对」。</p>
+  </dialog>
 
   <dialog id="image-preview" aria-label="图片预览">
     <button type="button" id="close-preview" class="outline" autofocus>关闭预览</button>

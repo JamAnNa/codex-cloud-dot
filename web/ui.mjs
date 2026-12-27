@@ -5,6 +5,54 @@ const phases = {
   online: '已连接', offline: '已离线', error: '连接异常',
 }
 
+// Device rather than screen width, so rotating a phone never reveals the installer.
+function desktopPlatform({ userAgentData, userAgent = '', platform = '', maxTouchPoints = 0 }) {
+  if (userAgentData?.mobile || /Android|iPhone|iPad|iPod|Mobile/i.test(userAgent)) return null
+  const os = userAgentData?.platform || platform
+  if (/^Mac/i.test(os) && maxTouchPoints > 1) return null
+  if (/^Win/i.test(os)) return 'windows'
+  return /^(Mac|Linux|Chrome OS)/i.test(os) ? 'unix' : null
+}
+
+function setupInstaller(el) {
+  const platform = desktopPlatform(globalThis.navigator ?? {})
+  if (!platform) return
+  const dialog = el('install-dialog')
+  const command = el('install-command')
+  const status = el('install-status')
+  // Keep the clipboard payload independent of page URLs, user input and pairing data.
+  const install = 'codex plugin marketplace add JamAnNa/codex-cloud-dot --ref main && codex plugin add cloud-dot@jamanna-cloud-dot'
+  let line
+  function choose(windows) {
+    // cmd handles && even when the invoking terminal is Windows PowerShell 5.1.
+    line = windows ? 'cmd.exe /d /c "' + install + '"' : install
+    command.textContent = line
+    el('install-windows').setAttribute('aria-pressed', String(windows))
+    el('install-unix').setAttribute('aria-pressed', String(!windows))
+    el('install-instructions').textContent = windows
+      ? '将命令粘贴到 PowerShell 或 CMD，按回车添加插件市场并安装。'
+      : '将命令粘贴到终端，按回车添加插件市场并安装。'
+    status.textContent = ''
+  }
+  el('desktop-install').hidden = false
+  el('desktop-install').onclick = () => {
+    choose(platform === 'windows')
+    dialog.showModal()
+  }
+  el('close-install').onclick = () => dialog.close()
+  el('install-windows').onclick = () => choose(true)
+  el('install-unix').onclick = () => choose(false)
+  el('copy-install').onclick = async () => {
+    const selected = line
+    try {
+      await navigator.clipboard.writeText(selected)
+      if (selected === line) status.textContent = '已复制，请在终端粘贴并按回车。'
+    } catch {
+      if (selected === line) status.textContent = '浏览器无法写入剪贴板，请手动选中上方命令并复制。'
+    }
+  }
+}
+
 // 3 MiB of image bytes expands to 4 MiB of base64, excluding the data URL prefix.
 const maxBase64Length = 4 * 1024 * 1024
 
@@ -46,6 +94,7 @@ async function prepareImage(file) {
 
 export function mount(handlers) {
   const el = id => document.getElementById(id)
+  setupInstaller(el)
   const draft = el('draft')
   const fileInput = el('attachment-file')
   const preview = el('image-preview')
@@ -160,6 +209,7 @@ export function mount(handlers) {
     document.body.classList.toggle('in-chat', inChat)
     el('status').textContent = status
     el('welcome').hidden = inChat
+    if ((pairing || inChat) && el('install-dialog').open) el('install-dialog').close()
     el('chat').hidden = !inChat
     el('unbind').hidden = !inChat
     el('start').hidden = pairing

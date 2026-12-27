@@ -167,6 +167,10 @@ button:active:not([aria-disabled="true"]) { opacity: .72; }
   background: var(--danger-bg);
   color: var(--danger);
 }
+#desktop-install { margin-bottom: 10px; }
+#desktop-install:not([hidden]) ~ details .install { display: none; }
+#desktop-install:not([hidden]) ~ #scan { color: var(--ink); background: transparent; border-color: var(--edge); }
+#desktop-install:not([hidden]) ~ #scan:hover { background: var(--hover); }
 #album { margin-top: 10px; }
 .hint { font-size: .8rem; color: var(--muted); margin: 14px auto 24px; }
 details { text-align: left; border-top: 1px solid var(--line); font-size: .91rem; }
@@ -390,6 +394,39 @@ dialog {
   max-height: 92dvh;
 }
 dialog::backdrop { background: #0006; }
+#install-dialog { width: min(92%, 510px); padding: clamp(18px, 4vw, 28px); }
+.install-heading { display: flex; align-items: center; justify-content: space-between; margin: -8px -10px 14px 0; }
+.install-platform {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 999px;
+  background: var(--soft);
+}
+.install-platform button { min-height: 34px; font-size: .86rem; color: var(--muted); padding: 5px 13px; }
+.install-platform button[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--paper);
+  box-shadow: 0 1px 4px #0002;
+}
+#install-dialog p { font-size: .88rem; margin: 14px 0 10px; }
+#install-dialog pre {
+  margin: 0 0 16px;
+  padding: 15px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  border-radius: 14px;
+}
+#install-command {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: .89rem/1.65 var(--mono);
+  user-select: all;
+}
+#install-dialog #install-status { color: var(--ink); text-align: center; }
+#install-status:empty { display: none; }
+#install-dialog .install-next { border-top: 1px solid var(--line); margin: 20px 0 0; padding-top: 14px; }
 #image-preview {
   width: min(96vw, 1100px);
   max-width: 96vw;
