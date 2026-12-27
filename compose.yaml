@@ -1,0 +1,16 @@
+services:
+  relay:
+    image: localhost/cloud-dot-relay:local
+    build:
+      context: .
+      dockerfile: Containerfile
+    environment:
+      DOT_ORIGIN: "${DOT_ORIGIN:?Set DOT_ORIGIN to the public HTTPS origin}"
+    ports:
+      - "127.0.0.1:18080:8080"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped

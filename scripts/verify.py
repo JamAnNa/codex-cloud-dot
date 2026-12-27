@@ -30,7 +30,7 @@ def status(client, thread):
     data = reply["structuredContent"]
     check(data["version"] == VERSION and data["connector"] == "ready",
           "Unexpected version or connector state")
-    check(data["mobilePairing"] == "unpaired", "Unexpected existing phone pairing")
+    check(data["mobilePairing"] == "relay_missing", "Fresh installs must have no relay configured")
     check(data["threadContext"] and data["localHost"] == "ready",
           "Expected the connector to start the shared service")
     return data

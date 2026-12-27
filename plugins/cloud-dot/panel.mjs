@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { secret } from './link.mjs';
 
-const uri = 'ui://cloud-dot/pair-v1-12-10.html';
+const uri = 'ui://cloud-dot/pair-v1-12-11.html';
 const mimeType = 'text/html;profile=mcp-app';
 const resource = { uri, name: '配对', title: '配对', mimeType };
 const readTool = 'cloud_dot_settings_read';
@@ -16,6 +16,18 @@ function object(properties = {}) {
 }
 
 const appOnly = { ui: { visibility: ['app'] } };
+const originField = {
+  type: 'string', title: '中转服务器', maxLength: 512,
+  description: '填写自己的 HTTPS 站点根地址，例如 https://dot.example.com。留空不联网，换站前请先解除配对。'
+};
+const values = object({ relayOrigin: {type: 'string'} });
+const notices = {
+  invalid_relay: '请输入 HTTPS 站点根地址，可带端口。请勿包含用户名、密码、路径、查询参数或片段。',
+  relay_missing: '请先在 Cloud DOT 插件设置中填写「中转服务器」并保存，再点「重新生成」。',
+  relay_locked: '已配对的设备不能直接更换服务器。请先在原站解除配对，再保存新地址并重新扫码。',
+  relay_settings_error: '无法读取或保存本机中转设置。请检查当前用户对 Codex 配置目录的权限。',
+  device_store_unavailable: '无法确认现有配对状态，请检查本机用户的设备授权存储。'
+};
 const entry = { ui: { visibility: ['app'], resourceUri: uri }, 'openai/outputTemplate': uri };
 const action = (name, title, description, extra = {}) => ({
   name, title, description, inputSchema: object(), _meta: appOnly,
@@ -26,11 +38,11 @@ const action = (name, title, description, extra = {}) => ({
 export const panelTools = [
   action(readTool, '读取设置', '读取 Cloud DOT 的设置布局。', {
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-    outputSchema: object({ schema: { type: 'object' }, values: { type: 'object' },
+    outputSchema: object({ schema: { type: 'object' }, values,
       layout: { type: 'array', items: { type: 'object' } } })
   }),
-  action(updateTool, '更新设置', '此页只提供配对操作，没有可修改的偏好项。', {
-    inputSchema: object({ set: object() }), outputSchema: object({ values: object() })
+  action(updateTool, '更新设置', '保存本机中转服务器设置。', {
+    inputSchema: object({ set: object({ relayOrigin: originField }) }), outputSchema: object({ values })
   }),
   action(openTool, '配对', '在插件内打开二维码和设备授权面板。', { _meta: entry }),
   action('cloud_dot_panel_open', '初始化配对面板', '仅由配对面板调用，不需要对话上下文。'),
@@ -81,8 +93,8 @@ export function panelCalls(device) {
     try {
       record.panel = await device.openPanel();
       return privateResult(token, record.panel.state);
-    } catch {
-      return privateResult(token, closed('未能连接本机 Codex，请检查登录和本机服务，再点「重新生成」。'));
+    } catch (error) {
+      return privateResult(token, closed(notices[error.code] || '未能连接本机 Codex，请检查登录和本机服务，再点「重新生成」。'));
     }
   }
 
@@ -90,8 +102,14 @@ export function panelCalls(device) {
     if (!args || typeof args !== 'object' || Array.isArray(args)) return failure();
     if (name === updateTool) {
       if (Object.keys(args).length !== 1 || !args.set || typeof args.set !== 'object' ||
-          Array.isArray(args.set) || Object.keys(args.set).length) return failure();
-      return { content: [], structuredContent: { values: {} } };
+          Array.isArray(args.set) || Object.keys(args.set).length !== 1 ||
+          typeof args.set.relayOrigin !== 'string') return failure();
+      try {
+        const relayOrigin = await device.setRelayOrigin(args.set.relayOrigin);
+        return { content: [], structuredContent: { values: { relayOrigin } } };
+      } catch (error) {
+        return { content: [{ type: 'text', text: notices[error.code] || notices.relay_settings_error }], isError: true };
+      }
     }
     if (name === 'cloud_dot_panel_control') {
       const { panelToken: token, action, code } = args;
@@ -113,11 +131,22 @@ export function panelCalls(device) {
       }
     }
     if (Object.keys(args).length) return failure();
-    if (name === readTool) return { content: [], structuredContent: {
-      schema: object(), values: {}, layout: [{ kind: 'group', title: '设备', items: [
-        { kind: 'tool', tool: openTool, description: '显示二维码，连接或管理设备。' }
-      ] }]
-    } };
+    if (name === readTool) {
+      try {
+        const relayOrigin = await device.relayOrigin();
+        return { content: [], structuredContent: {
+          schema: object({ relayOrigin: originField }), values: { relayOrigin },
+          layout: [
+            { kind: 'group', title: '设备', items: [
+              { kind: 'tool', tool: openTool, description: '显示二维码，连接或管理设备。' }
+            ] },
+            { kind: 'group', title: '连接', items: [{ kind: 'property', property: 'relayOrigin' }] }
+          ]
+        } };
+      } catch {
+        return { content: [{type: 'text', text: notices.relay_settings_error}], isError: true };
+      }
+    }
     if (name === openTool) return { content: [] };
     if (name === 'cloud_dot_panel_open') return open(secret());
     return failure();

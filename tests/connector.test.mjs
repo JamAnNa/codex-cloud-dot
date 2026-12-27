@@ -37,7 +37,7 @@ test('status is available only after the MCP handshake and reports no phone pair
   const { content, structuredContent: state } = responses[3].result;
   assert.deepEqual(JSON.parse(content[0].text), state);
   assert.equal(state.connector, 'ready');
-  assert.equal(state.mobilePairing, 'unpaired');
+  assert.equal(state.mobilePairing, 'relay_missing');
   assert.equal(state.localHost, 'cli_missing');
   assert.equal(state.version, responses[1].result.serverInfo.version);
 });

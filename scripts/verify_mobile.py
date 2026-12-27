@@ -17,10 +17,10 @@ const {deviceStore}=await import(process.env.DOT_STORE);
 const {createPhone}=await import(process.env.DOT_PHONE);
 const {decodeQR}=await import(process.env.DOT_QR);
 const {default:WS}=await import(process.env.DOT_WS);
-const origin='https://dot.edai.work';
+const origin=process.env.DOT_ORIGIN;
 const thread=process.env.DOT_THREAD;
 const store=deviceStore(process.env.CODEX_HOME);
-const pc=await startPairing(null,{createCatalog,store});
+const pc=await startPairing(null,{origin,createCatalog,store});
 let view, catalog, selected, approval, answer;
 const app=createPhone({origin,
   store:{get:async()=>null,put:async()=>{},remove:async()=>{}},
@@ -62,14 +62,31 @@ try{
 }finally{app.suspend();pc.close();}
 """
 
+
+def live_origin():
+    """Validate the opt-in and relay address before starting any fixture services."""
+    message = "Set DOT_LIVE_TEST=1 and DOT_ORIGIN to the HTTPS origin of your relay"
+    check(os.environ.get("DOT_LIVE_TEST") == "1" and
+          os.environ.get("DOT_ORIGIN", "").strip().lower().startswith("https://"), message)
+    probe = """
+        import { normalizeRelayOrigin } from './relay-settings.mjs';
+        try { process.stdout.write(normalizeRelayOrigin(process.env.DOT_ORIGIN)); }
+        catch (error) { if (error.code !== 'invalid_relay') throw error; }
+    """
+    origin = run(["node", "--input-type=module", "-e", probe], cwd=PLUGIN, encoding="utf-8",
+                 capture_output=True, check=True, timeout=10).stdout
+    check(origin, message)
+    return origin
+
+
 def main():
-    check(os.environ.get("DOT_LIVE_TEST") == "1", "Set DOT_LIVE_TEST=1 for the live encrypted relay test")
+    origin = live_origin()
     with approval_thread() as (setup, thread), TemporaryDirectory(prefix="dot-mobile-") as tmp:
         _, options, _ = setup
         phone = Path(tmp) / "phone.mjs"
         copyfile(ROOT / "web/phone.mjs", phone)
         copyfile(PLUGIN / "link.mjs", phone.with_name("link.mjs"))
-        env = dict(options["env"], DOT_THREAD=thread, DOT_PHONE=phone.as_uri(),
+        env = dict(options["env"], DOT_ORIGIN=origin, DOT_THREAD=thread, DOT_PHONE=phone.as_uri(),
                    DOT_QR=(ROOT / "tests/decode-qr.mjs").as_uri(),
                    DOT_CLIENT=(PLUGIN / "catalog.mjs").as_uri(),
                    DOT_STORE=(PLUGIN / "device-store.mjs").as_uri(),

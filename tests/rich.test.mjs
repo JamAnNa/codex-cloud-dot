@@ -132,7 +132,7 @@ test('pairing material is redacted in prose, links, code and labels', t => {
   const secret = 'unique_private_marker_'.repeat(2)
   const root = fixture(t, [
     'cloud-dot:pair:v1:' + secret,
-    'https://dot.edai.work/#pair=' + secret,
+    'https://dot.example.com/#pair=' + secret,
     '[邀请](http://127.0.0.1:12345/#grant=' + secret + ')',
     '![截图](https://example.org/%23pair%3D' + secret + ')',
     '```json', '{"panelToken":"' + secret + '"}', '```',

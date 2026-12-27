@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rmdir, unlink } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { validId } from './wake.mjs';
+import { normalizeRelayOrigin } from './relay-settings.mjs';
 
 const windows = process.platform === 'win32';
 const failure = (code = 'device_store_unavailable') => Object.assign(Error(code), { code });
@@ -12,7 +13,13 @@ function recordOf(value) {
   if (!validId(bindingId) || (initialThread != null && !validId(initialThread)) || typeof identity !== 'string' ||
       !identity.trim() || typeof secret !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(secret) ||
       Buffer.from(secret, 'base64url').toString('base64url') !== secret) throw failure();
-  return { bindingId, secret, identity, initialThread: initialThread ?? null };
+  const record = { bindingId, secret, identity, initialThread: initialThread ?? null };
+  // Retain existing records when upgrading a profile from before relay selection.
+  if (value.relayOrigin !== undefined) {
+    record.relayOrigin = normalizeRelayOrigin(value.relayOrigin);
+    if (!record.relayOrigin) throw failure();
+  }
+  return record;
 }
 
 // Binary pipes only. The first byte selects the operation, the rest is data.

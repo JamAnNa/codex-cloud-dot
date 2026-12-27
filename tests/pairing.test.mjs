@@ -8,12 +8,12 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { startPairing } from '../plugins/cloud-dot/pairing.mjs';
+import { normalizeRelayOrigin } from '../plugins/cloud-dot/relay-settings.mjs';
 import { seal, openFrame, secret, credentials, parseInvite } from '../plugins/cloud-dot/link.mjs';
 import WebSocket from '../plugins/cloud-dot/vendor/ws/wrapper.mjs';
 import { decodeQR } from './decode-qr.mjs';
 
-const origin = 'https://dot.edai.work';
-
+const testOrigin = 'https://dot.example.com';
 
 const root = await mkdtemp(join(tmpdir(), 'cloud-dot-mobile-'));
 await copyFile(new URL('../web/phone.mjs',import.meta.url), join(root,'phone.mjs'));
@@ -47,6 +47,7 @@ test('room, role and integrity are checked without revealing user input', async 
 });
 
 test('scanner accepts only a complete versioned invitation and does not echo invalid input',async()=>{
+  const origin=testOrigin;
   const token=secret();
   const invite='cloud-dot:pair:v1:'+token;
   let view;
@@ -74,7 +75,8 @@ test('scanner accepts only a complete versioned invitation and does not echo inv
 function localRelay() {
   const peers=new Set();
   function presence(ws,online) { ws.onmessage({data:JSON.stringify({type:'peer',online})}); }
-  return ()=>{
+  return url=>{
+    assert.equal(url, testOrigin.replace('https:', 'wss:') + '/ws');
     let remote;
     const ws={
       readyState:0,
@@ -132,8 +134,16 @@ test('scan GIF, verify, select a thread, exchange, approve once, reconnect and r
     return '模拟回复 '+action;
   }});
   const live=process.env.DOT_LIVE_TEST==='1';
+  let origin=testOrigin;
+  if (live) {
+    const value=process.env.DOT_ORIGIN?.trim();
+    const message='Set DOT_ORIGIN to the HTTPS origin of your relay for DOT_LIVE_TEST=1';
+    assert.ok(/^https:\/\//i.test(value), message);
+    try { origin=normalizeRelayOrigin(value); }
+    catch { assert.fail(message); }
+  }
   const relay=live?url=>new WebSocket(url,{origin}):localRelay();
-  const desktop=await startPairing(null,{store:pcStore,createCatalog,socket:live?undefined:relay});
+  const desktop=await startPairing(null,{origin,store:pcStore,createCatalog,socket:live?undefined:relay});
   const store={put:async v=>{session=structuredClone(v);},get:async()=>structuredClone(session),
     remove:async()=>{session=null;}};
   const ui={render:v=>{view=v;},updateMessage(){},addMessage:m=>messages.push(m),toast(){},
@@ -152,6 +162,7 @@ test('scan GIF, verify, select a thread, exchange, approve once, reconnect and r
     await assert.rejects(desktop.control({action:'approve',code:'000000'}));
     assert.equal(prompts,0);
     assert.equal((await desktop.control({action:'approve',code:view.code})).phase,'paired');
+    assert.equal(binding.relayOrigin,origin);
     await until(()=>catalog?.threads.some(t=>t.id===thread),'catalog');
     assert.ok(!view.canSend && !active);
     assert.equal(phone.submit('must select first'),false);

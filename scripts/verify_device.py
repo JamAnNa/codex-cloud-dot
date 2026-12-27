@@ -1,7 +1,6 @@
 """Opt-in end-to-end test. The relay gets only random rooms and encrypted fixture messages."""
 from contextlib import contextmanager
 import json
-import os
 from pathlib import Path
 import subprocess
 from queue import Queue
@@ -12,6 +11,7 @@ from time import monotonic, sleep
 
 from fixture import ROOT, PLUGIN, VERSION, Client, app_server, check, install, wait_host
 from verify_conversation import private_home
+from verify_mobile import live_origin
 from verify_threads import start, finish, synthetic_provider
 
 PROBE = r"""
@@ -22,7 +22,7 @@ const {createPhone}=await import(process.env.MOBILE_MODULE);
 const {screenshot}=await import(process.env.DOT_PICTURE);
 const {decodeQR}=await import(process.env.DOT_QR);
 const {default: WS}=await import(process.env.TEST_WS);
-const origin='https://dot.edai.work';
+const origin=process.env.DOT_ORIGIN;
 const replies = createInterface({input: process.stdin})[Symbol.asyncIterator]();
 const read = async()=>JSON.parse((await replies.next()).value);
 let saved, state, catalog, selected, messages = [];
@@ -129,7 +129,12 @@ def tool(client, name, **arguments):
     return result.get("_meta", {})
 
 
-def open_panel(client):
+def open_panel(client, origin):
+    settings = client.request("tools/call", name="cloud_dot_settings_update",
+                              arguments={"set": {"relayOrigin": origin}})
+    check(not settings.get("isError") and
+          settings.get("structuredContent", {}).get("values", {}).get("relayOrigin") == origin,
+          "Could not set the relay address for the fixture profile")
     tools = client.request("tools/list")["tools"]
     pair = next(t for t in tools if t["name"] == "cloud_dot_pair")
     uri = pair["_meta"]["ui"]["resourceUri"]
@@ -157,7 +162,7 @@ def open_panel(client):
 
 
 def main():
-    check(os.environ.get("DOT_LIVE_TEST") == "1", "Set DOT_LIVE_TEST=1 for the public relay test")
+    origin = live_origin()
     with synthetic_provider(pause_third=False) as (port, _, _), install(
         port, private_home=private_home
     ) as setup, TemporaryDirectory(prefix="dot-web-") as stage:
@@ -174,9 +179,10 @@ def main():
         try:
             check(Path(options["env"]["CODEX_HOME"]).samefile(home), "Wrong fixture home")
             with connector(options) as panel:
-                qr, control = open_panel(panel)
+                qr, control = open_panel(panel, origin)
                 wait_host(setup, True)
-                env = dict(options["env"], MOBILE_MODULE=(Path(stage) / "phone.mjs").as_uri(),
+                env = dict(options["env"], DOT_ORIGIN=origin,
+                           MOBILE_MODULE=(Path(stage) / "phone.mjs").as_uri(),
                            DOT_PICTURE=(ROOT / "tests/fixture-image.mjs").as_uri(),
                            DOT_QR=(ROOT / "tests/decode-qr.mjs").as_uri(),
                            TEST_WS=(PLUGIN / "vendor/ws/wrapper.mjs").as_uri())

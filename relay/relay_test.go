@@ -12,7 +12,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const testOrigin = "https://dot.edai.work"
+const testOrigin = "https://dot.example.com"
 
 var testRoom = strings.Repeat("A", 43)
 
@@ -115,7 +115,7 @@ func TestHTTPAndOrigin(t *testing.T) {
 		}
 	}
 	url := serve(t, s)
-	for _, values := range [][]string{{"null"}, {"http://dot.edai.work"}, {testOrigin + ".invalid"}, {testOrigin, testOrigin}} {
+	for _, values := range [][]string{{"null"}, {"http://dot.example.com"}, {testOrigin + ".invalid"}, {testOrigin, testOrigin}} {
 		denied(t, url, http.Header{"Origin": values}, 403)
 	}
 	withoutOrigin := serve(t, newRelay(""))

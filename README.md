@@ -4,7 +4,11 @@
 
 Cloud DOT 是一个面向 Codex 的手机远程协作插件。项目目标是让你离开电脑后，仍能用手机浏览器继续已有对话、查看进度和确认操作。任务始终在你自己的电脑上执行。
 
-**1.12.10 支持手机查看富文本、预览和发送截图。** 在 [Cloud DOT](https://dot.edai.work) 扫码一次，就能在这台电脑当前用户可见的本地项目中切换对话、查看历史、新建对话并处理单次审批。无需在手机上输入模型密钥。已批准的配对不设自动到期时间。
+**1.12.11 支持自部署。** 公开版默认不连接中转站点。你可以自行部署服务，也可以使用可信管理员提供的站点。首次设置后，电脑和手机通过同一站点配对，模型密钥仍由电脑端 Codex 管理。
+
+## 自部署
+
+仓库包含 Go 中转服务（`relay/`）、手机网页（`web/`）和 Codex 插件（`plugins/cloud-dot/`）。[部署指南](deploy/README.md)提供 Docker、Podman、Compose 和 Nginx 配置示例。示例域名仅供说明，请替换为自己的 HTTPS 站点。
 
 ## 安装
 
@@ -13,15 +17,18 @@ Cloud DOT 是一个面向 Codex 的手机远程协作插件。项目目标是让
 ```sh
 codex plugin marketplace add JamAnNa/codex-cloud-dot --ref main
 codex plugin add cloud-dot@jamanna-cloud-dot
-codex plugin list --marketplace jamanna-cloud-dot --json
 ```
 
-在返回的 `installed` 列表中找到 `cloud-dot@jamanna-cloud-dot`，确认 `enabled` 为 `true`。
+## 配置中转服务器
+
+在电脑上打开「插件 → Cloud DOT」，在「中转服务器」填写自己的 HTTPS 站点根地址，保存后再点「配对」。可以填写域名或完整 HTTPS 地址，支持自定义端口，无需填写 `/ws`。手机浏览器访问同一地址。服务端的 `DOT_ORIGIN` 应与网站的 HTTPS 来源完全一致。
+
+设置保存在当前用户的 Codex 配置目录下，更新插件不需要重新填写。已配对时如需更换站点，请先解除原配对，再修改并重新扫码。若旧版升级后未配置站点且已有绑定，请先在电脑上解除旧绑定。
 
 ## 用手机继续对话
 
 1. 在电脑上打开「插件 → Cloud DOT → 配对」，插件面板会显示二维码，无需先发消息。请使用支持 [插件设置扩展](https://developers.openai.com/plugins/build/extensions) 的桌面客户端。
-2. 在手机浏览器打开 [dot.edai.work](https://dot.edai.work)，点「扫描二维码」并对准电脑屏幕。无法使用相机时，可在网页选择二维码图片，图片只在手机本地识别。
+2. 在手机浏览器打开自己的中转站点，点「扫描二维码」并对准电脑屏幕。无法使用相机时，可在网页选择二维码图片，图片只在手机本地识别。
 3. 核对两端的六位数字，完全一致后在电脑上确认。请勿转发二维码或截图。二维码三分钟后过期，超时点「重新生成」。
 4. 在手机上点顶部对话标题，按项目筛选或搜索标题。列表可分页，项目来自电脑上已加载的本地对话。点「新建对话」选择项目，发送首条消息后保存。
 5. 历史主要显示用户输入与模型最终回复，可向前加载。发送前请确认当前项目和对话。若对话正由其他进程占用，请等其释放再发送，插件不会排队补发。
@@ -32,7 +39,7 @@ codex plugin list --marketplace jamanna-cloud-dot --json
 
 - 普通网页地址和 Markdown 链接可直接打开。外部图片提供「查看原图」入口，只有主动打开才会访问对应网站。代码块可单独复制，宽表格可横向滚动。
 - 在输入框旁选择或粘贴一张 PNG、JPEG 或 WebP 图片，可以直接发送，也可以配上文字再发送。手机会将长边缩到最多 2000 像素，处理后图片不超过 3 MiB。切换对话会移除待发送的图片。
-- 点对话里的图片可放大查看。历史截图按需从电脑取回，仅限当前账号和当前对话。已清理的临时图片、无法验证的本地路径和过大的附件可能无法显示。仅有一段电脑文件路径不会触发读取。
+- 点对话里的图片可放大查看。历史截图按需从电脑取回，仅限当前账号和当前对话。已清理的临时图片、来源不明的本地路径和过大的附件可能无法显示。仅有一段电脑文件路径不会触发读取。
 - 请同时更新电脑插件并刷新手机页面。旧版连接仍可发送文字，图片功能需要两端都支持。
 
 ### 审批
@@ -47,43 +54,13 @@ codex plugin list --marketplace jamanna-cloud-dot --json
 - 文字与审批详情由两端通过 Web Crypto AES-GCM 加密。中转服务只能看到连接地址、通道标识、时序和密文长度，不写入会话记录。原 Codex 对话及模型供应商仍按各自的设置处理内容。
 - 保持电脑联网且唤醒。手机断线时不自动重发上一次请求。若显示「未能确认」，先在电脑对话中核对，避免重复执行。
 
-## 检查连接
+## 运行环境
 
-1. 在本地对话中发送「检查 Cloud DOT 的连接状态」。插件会检查本机服务，必要时尝试启动服务。这一步不发送自检消息。
-2. 如果本机服务可用，发送「用 Cloud DOT 给当前对话发一条唤醒自检消息」。这个操作会额外触发一次模型请求，使用当前对话的额度。
-3. 插件约两秒后尝试投递固定消息。只有当前对话出现新一轮回复，且回复中的自检码与本次一致，才说明唤醒成功。
-
-### 服务何时运行
-
-Codex 加载连接器时会触发启动。若 Codex 延迟加载插件，首次检查状态也会触发启动。无需手动启动 App Server。插件不注册系统开机任务，不启用公网监听，也不要求提供模型密钥。
-
-连接器正常退出时只停止自己启动的服务，已有服务继续运行。若启动服务的连接器退出，其他会话可能短暂失去连接，下次检查状态或发起自检时会尝试恢复。请保持电脑唤醒和 Codex 运行。
-
-若状态仍不可用，请检查当前用户能否运行 Codex CLI，确认版本支持 [本机套接字](https://developers.openai.com/codex/app-server) 且配置目录可写，然后重新检查连接状态。投递前服务断开会取消本次发送，插件不会在恢复后自动补发。
-
-已入队却没有回复时，先检查队列和对话记录，避免重复扣费。自检只传固定短句和随机码，不接受指定其他对话或自定义消息。普通状态查询不会发送自检消息。
-
-同一连接器进程在提交结束后保留 10 分钟的内存回执。同一对话、同一请求编号的重试会返回原回执。进程退出后记录即丢失，重新发起一次新的测试会使用新的请求编号。
-
-## 本地验证
-
-在仓库根目录运行以下命令。开发验证另需 Python 3.10 或更新版本。最后一项针对 Windows，使用 PowerShell 7.4 或更新版本。
-
-```sh
-node --test --test-concurrency=1 tests/connector.test.mjs tests/host.test.mjs tests/conversation.test.mjs tests/pairing.test.mjs
-python scripts/verify.py
-python scripts/verify_threads.py
-python scripts/verify_catalog.py
-python scripts/verify_conversation.py
-python scripts/verify_approval.py
-python scripts/verify_sync.py --idle-seconds 65
-```
-
-验证脚本使用临时 Codex 目录和合成对话。对话测试通过本机回环地址上的模拟模型返回固定回复，不使用真实账户或付费模型。可选的公网联调需要设置环境变量 `DOT_LIVE_TEST=1`，再运行 `node --test tests/pairing.test.mjs` 和 `python scripts/verify_mobile.py`。后者会向手机端测试逻辑传递一次加密的合成审批，并核对拒绝结果。
-
-设备重连验收同样需要 `DOT_LIVE_TEST=1`，然后运行 `python scripts/verify_device.py`。详见[验证记录与适用范围](docs/verification.md)和[第三方依赖说明](THIRD_PARTY.md)。
+连接器随 Codex 加载，自动启动或复用本机服务。电脑休眠或 Codex 退出时，手机暂时离线。请保持电脑唤醒和 Codex 运行。
 
 ## 许可
+
+依赖许可见[第三方依赖说明](THIRD_PARTY.md)。
 
 本项目采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)，对应标识为 `LicenseRef-MITNC-1.0`。
 

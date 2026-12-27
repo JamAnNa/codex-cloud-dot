@@ -5,6 +5,7 @@ import { connect, credentials, qrPayload, secret } from './link.mjs';
 import { deviceView, problem } from './device-view.mjs';
 import { validImage } from './media.mjs';
 import { validId } from './wake.mjs';
+import { normalizeRelayOrigin } from './relay-settings.mjs';
 
 const inviteLife = 180000;
 const scope = 'device-v1';
@@ -16,10 +17,15 @@ function qrImage(payload) {
   return qr.createDataURL(6, 24);
 }
 
-export async function startPairing(threadId, { store, createCatalog, restored, ensureHost, onClose = () => {},
+export async function startPairing(threadId, { origin, store, createCatalog, restored, ensureHost, onClose = () => {},
   socket = url => new WebSocket(url, { perMessageDeflate: false, maxPayload: 65536, handshakeTimeout: 10000 })
 } = {}) {
   if (threadId != null && !validId(threadId)) throw Error('invalid_thread');
+  const relayOrigin = normalizeRelayOrigin(origin ?? '');
+  if (!relayOrigin) throw problem('relay_missing');
+  if (restored?.relayOrigin && restored.relayOrigin !== relayOrigin) throw problem('relay_locked');
+  const endpoint = new URL('/ws', relayOrigin);
+  endpoint.protocol = 'wss:';
   const deadline = new AbortController();
   let owner = restored?.identity;
   let catalog = createCatalog({ signal: deadline.signal, expectedIdentity: owner });
@@ -149,7 +155,7 @@ export async function startPairing(threadId, { store, createCatalog, restored, e
     try {
       const identity = await account();
       if (phase !== 'confirm' || pendingPair !== candidate || Date.now() >= expiresAt) throw Error('stale');
-      await store.save({ bindingId: id, identity, initialThread: threadId, secret: pendingPair.secret });
+      await store.save({ bindingId: id, identity, initialThread: threadId, secret: pendingPair.secret, relayOrigin });
       saved = true;
       if (pendingPair !== candidate || phase !== 'confirm' || Date.now() >= expiresAt) throw Error('stale');
       bindingId = id;
@@ -255,7 +261,7 @@ export async function startPairing(threadId, { store, createCatalog, restored, e
       if (invitation) phase = connected ? 'offering' : 'connecting';
     }
     reset(false);
-    channel = connect({ url: 'wss://dot.edai.work/ws', role: 'desktop', identity, socket,
+    channel = connect({ url: endpoint.href, role: 'desktop', identity, socket,
       onError(reason) { reset(false); pairedElsewhere = reason === 'occupied'; },
       async onPeer(present) {
         reset(true);
