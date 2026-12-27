@@ -11,6 +11,8 @@
   --edge: #00000026;
   --link: #155ec1;
   --focus: #3985ed;
+  --added: #176548;
+  --added-bg: #e9f8ee;
   --danger: #bb2929;
   --danger-bg: #fff1ef;
   --attention: #905012;
@@ -36,6 +38,8 @@
     --edge: #ffffff30;
     --link: #87baff;
     --focus: #75acff;
+    --added: #91dcb5;
+    --added-bg: #173429;
     --danger: #ff9b94;
     --danger-bg: #3b2423;
     --attention: #ffcb88;
@@ -275,6 +279,76 @@ body.in-chat {
 #messages > li > small { color: var(--muted); display: block; margin: 5px 6px 0; font-size: .76rem; }
 #messages .me > small { text-align: right; }
 #messages .system { margin-inline: auto; text-align: center; color: var(--muted); font-size: .86rem; }
+
+/* A live turn shares its disclosure and baseline with the finished reply. */
+.live-text { white-space: pre-wrap; line-height: 1.65; }
+.live-status {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--muted);
+  font-size: .9rem;
+  min-height: 24px;
+}
+.live-status::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink);
+}
+.live-text:not(:empty) + .live-status { margin-top: 10px; }
+.turn-activity {
+  border: 0;
+  font-size: .86rem;
+  color: var(--muted);
+  margin-block: -8px 4px;
+}
+.activity-summary {
+  min-height: 44px;
+  width: fit-content;
+  max-width: 100%;
+  border-radius: 5px;
+}
+.activity-summary::after { flex: none; }
+.turn-action {
+  padding: 0 0 14px 12px;
+  border-left: 2px solid var(--line);
+}
+.turn-action:last-child { padding-bottom: 0; margin-bottom: 14px; }
+.action-title { font-weight: 550; }
+.action-title[data-status="failed"] { color: var(--danger); }
+.action-title[data-status="declined"], .action-note { color: var(--attention); }
+.action-cwd, .action-note { margin-top: 4px; font-size: .81rem; white-space: pre-wrap; }
+.changed-file { margin-top: 8px; }
+.change-kind { margin-right: 8px; }
+.change-path, .action-command, .change-diff {
+  font: .84rem/1.55 var(--mono);
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+  font-variant-ligatures: none;
+  unicode-bidi: isolate;
+  direction: ltr;
+}
+.action-command, .change-diff {
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  background: var(--soft);
+  border-radius: 10px;
+}
+.change-diff {
+  padding: 6px 0;
+  max-height: min(40dvh, 24rem);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.change-diff span { display: block; padding-inline: 12px; }
+.diff-header { color: var(--link); }
+.diff-add { color: var(--added); background: var(--added-bg); }
+.diff-delete { color: var(--danger); background: var(--danger-bg); }
+
 .message-attachment:not(:first-child), .message-unavailable:not(:first-child) { margin-top: 9px; }
 .message-unavailable { font-size: .88rem; color: var(--attention); }
 .message-image, #preview-attachment {
@@ -616,6 +690,8 @@ dialog::backdrop { background: #0006; }
   }
 }
 @media (prefers-reduced-motion: no-preference) {
+  .live-status::before { animation: live-pulse 1.4s ease-in-out infinite; }
+  @keyframes live-pulse { 50% { opacity: .3; } }
   dialog[open] { animation: appear .16s ease-out; }
   #drawer[open] { animation: slide-in .19s ease-out; }
   @keyframes appear { from { opacity: 0; transform: translateY(12px); } }

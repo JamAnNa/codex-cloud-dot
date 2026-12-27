@@ -106,11 +106,22 @@ function localRelay() {
 
 // Restore the same synthetic device on both ends. Only the catalog is mocked,
 // so selecting a thread, sending a turn and reconnecting exercise both peers.
-async function pairedThreads(t) {
-  const relay = localRelay();
+async function pairedThreads(t, {live = false, startA = true, trace = false} = {}) {
+  const wire = localRelay(), setupFrames = [], handshake = {};
+  function relay(url) {
+    const ws = wire(url);
+    if (trace) {
+      const send = ws.send;
+      ws.send = data => {
+        if (trace && typeof data !== 'string') setupFrames.push([ws.role, data]);
+        return send(data);
+      };
+    }
+    return ws;
+  }
   const rows = ['A', 'B'].map(title => ({id:randomUUID(), title, cwd:'/fixture', updatedAt:1}));
   const [a, b] = rows.map(row => row.id);
-  const calls = [], messages = [];
+  const calls = [], messages = [], watches = [], history = [], previews = [];
   const restored = {bindingId:randomUUID(), identity:'fixture', secret:secret(), relayOrigin:testOrigin};
   const desktop = await startPairing(null, {
     origin:testOrigin, socket:relay, restored,
@@ -119,7 +130,15 @@ async function pairedThreads(t) {
       identity:async () => restored.identity,
       list:async () => ({threads:rows}),
       get:async id => rows.find(row => row.id === id),
-      history:async () => ({messages:[]}),
+      async history(threadId, {actions}) {
+        history.push({threadId, actions});
+        return {messages:[]};
+      },
+      watch(threadId, publish) {
+        const watch = {threadId, publish, stopped:false};
+        watches.push(watch);
+        return () => { watch.stopped = true; };
+      },
       send(threadId, text, options) {
         return new Promise((resolve, reject) => calls.push({threadId, text, options, resolve, reject}));
       },
@@ -142,6 +161,7 @@ async function pairedThreads(t) {
     },
     showApproval(data) { approval = data; }, hideApproval() { approval = null; }, toast() {}
   };
+  if (live) ui.live = snapshot => previews.push(structuredClone(snapshot));
   t.after(() => {phone?.suspend(); desktop.close();});
   async function open() {
     phone = createPhone({origin:testOrigin, ui, store, socket:url => socket = relay(url)});
@@ -171,9 +191,12 @@ async function pairedThreads(t) {
     assert.equal(view.canSend, false); // No steer handle was offered.
     return calls[index];
   }
+  async function select(target) {
+    assert.equal(phone.select(target), true);
+    await until(() => active === target && !view.navigating, 'selected thread');
+  }
   async function sendB() {
-    assert.equal(phone.select(b), true);
-    await until(() => active === b && !view.navigating, 'selected B');
+    await select(b);
     assert.equal(view.working, false);
     return submit(b, 'request B');
   }
@@ -186,11 +209,17 @@ async function pairedThreads(t) {
   }
   await open();
   await until(() => active === a && view.canSend, 'restored A');
-  const first = await submit(a, 'request A');
+  trace = false;
+  for (const [role, frame] of setupFrames) {
+    const data = await openFrame(session.identity, role, frame);
+    if (data.type === 'hello' || data.type === 'ready') handshake[data.type] = data.live;
+  }
+  const first = startA ? await submit(a, 'request A') : null;
   return {
     failA:() => first.reject(Object.assign(Error('thread_in_use'), {code:'thread_in_use'})),
     replyA:() => first.resolve('reply A'),
-    sendB, finishB, reconnect, messages, calls, first, a, b,
+    sendB, finishB, reconnect, messages, calls, first, a, b, select, watches, history, handshake, previews,
+    get preview() { return previews.at(-1); },
     get phone() { return phone; },
     get approval() { return approval; },
     get view() { return view; },
@@ -207,6 +236,97 @@ async function pairedThreads(t) {
       assert.equal(phone.submit('duplicate B'), false);
     }
   };
+}
+
+const fixtureActions = [
+  {id:'cmd', kind:'command', status:'completed', command:'Get-Location', cwd:'/fixture'},
+  {id:'edit', kind:'file', status:'completed', changes:[
+    {path:'demo.md', kind:'update', diff:'@@ -1 +1 @@\n-before\n+after'}
+  ]}
+];
+
+for (const live of [false, true]) {
+  test('hello and ready negotiate live=' + live + ' from the phone UI capability', async t => {
+    const pair = await pairedThreads(t, {live, trace:true});
+    assert.deepEqual(pair.handshake, {hello:live, ready:live});
+    assert.deepEqual(pair.watches.map(w => w.threadId), live ? [pair.a] : []);
+    assert.deepEqual(pair.history, [{threadId:pair.a, actions:live}]);
+    assert.equal(pair.first.options.actions, live);
+    pair.first.resolve({text:'final', actions:fixtureActions});
+    await until(() => !pair.view.working, 'reply after capability negotiation');
+    assert.deepEqual(pair.messages.at(-1).actions, live ? fixtureActions : undefined);
+  });
+}
+
+test('a desktop turn streams suffixes and delivers one input and one final reply with actions', async t => {
+  const pair = await pairedThreads(t, {live:true, startA:false});
+  const [{publish}] = pair.watches;
+  const turnId = randomUUID();
+  const input = {side:'me', text:'电脑发送的消息'};
+  const reply = {side:'computer', text:'电脑最终答复', actions:fixtureActions};
+  await publish({type:'desktop_input', turnId, message:input, status:'inProgress'});
+  await until(() => pair.messages.length === 1, 'desktop input before output');
+  assert.deepEqual(pair.messages, [input]);
+  const prefix = '正在整理📄';
+  await publish({type:'live', turnId, stage:'writing', offset:0, delta:prefix, actions:fixtureActions});
+  await until(() => pair.preview?.text === prefix, 'first live fragment');
+  assert.equal(pair.view.live, true);
+  await publish({type:'live', turnId, stage:'finishing', offset:prefix.length, delta:'，即将完成'});
+  await until(() => pair.preview?.stage === 'finishing', 'second live fragment');
+  assert.deepEqual(pair.preview, {turnId, stage:'finishing', text:prefix + '，即将完成', actions:fixtureActions});
+  assert.deepEqual(pair.messages, [input]);
+  await publish({type:'desktop_end', turnId, message:reply, status:'completed'});
+  await until(() => !pair.view.live, 'desktop final replaced preview');
+  assert.equal(pair.preview, null);
+  assert.deepEqual(pair.messages, [input, reply]);
+  assert.equal(pair.calls.length, 0);
+});
+
+test('switching threads stops the watcher and rejects delayed events even after selecting A again', async t => {
+  const pair = await pairedThreads(t, {live:true, startA:false});
+  const [old] = pair.watches;
+  const turnId = randomUUID();
+  const frame = {type:'live', turnId, stage:'writing', offset:0, delta:'old A'};
+  await old.publish(frame);
+  await until(() => pair.preview?.text === frame.delta, 'A preview');
+  for (const [threadId, text] of [[pair.b, 'new B'], [pair.a, 'new A']]) {
+    await pair.select(threadId);
+    assert.equal(pair.preview, null);
+    assert.equal(pair.view.live, false);
+    const current = pair.watches.at(-1);
+    assert.deepEqual(pair.watches.filter(w => !w.stopped).map(w => w.threadId), [threadId]);
+    assert.equal(old.stopped, true);
+    const index = pair.previews.length;
+    // Replay a callback already queued before cleanup. The new frame is also
+    // a barrier on the ordered channel for all preceding stale packets.
+    await old.publish(frame);
+    await old.publish({type:'desktop_input', turnId, message:{side:'me', text:'stale input'}, status:'inProgress'});
+    await old.publish({type:'desktop_end', turnId, message:{side:'computer', text:'stale reply'}, status:'completed'});
+    await current.publish({...frame, turnId:randomUUID(), delta:text});
+    await until(() => pair.preview?.text === text, 'current subscription');
+    assert.deepEqual(pair.previews.slice(index).filter(Boolean).map(p => p.text), [text]);
+    assert.deepEqual(pair.messages, []);
+  }
+});
+
+for (const completed of [true, false]) {
+  test('a mobile ' + (completed ? 'reply' : 'failure') + ' clears its live preview without a duplicate', async t => {
+    const pair = await pairedThreads(t, {live:true});
+    const [{publish}] = pair.watches;
+    const running = [{...fixtureActions[0], status:'running'}];
+    await publish({type:'live', turnId:randomUUID(), stage:'command', offset:0, delta:'partial', actions:running});
+    await until(() => pair.view.live, 'mobile preview');
+    assert.deepEqual(pair.preview.actions, running);
+    assert.equal(pair.view.working, true);
+    if (completed) pair.first.resolve({text:'mobile final', actions:fixtureActions});
+    else pair.first.reject(Object.assign(Error('interrupted'), {code:'interrupted'}));
+    await until(() => pair.view.canSend && !pair.view.working, 'mobile terminal event');
+    assert.equal(pair.view.live, false);
+    assert.equal(pair.preview, null);
+    assert.deepEqual(pair.messages.map(m => m.text), completed ? ['request A', 'mobile final'] : ['request A']);
+    if (completed) assert.deepEqual(pair.messages[1].actions, fixtureActions);
+    else assert.match(pair.messages[0].state, /中断/);
+  });
 }
 
 test('thread_in_use on A allows an immediate send to B without retrying A', async t => {

@@ -1,9 +1,125 @@
 import { installCommand } from './installer.mjs'
-import { isInlineBitmap, renderRichText } from './rich.mjs'
+import { isInlineBitmap, redactPairing, renderRichText } from './rich.mjs'
 
 const phases = {
   unpaired: '未配对', pairing: '等待确认', connecting: '连接中',
   online: '已连接', offline: '已离线', error: '连接异常',
+}
+
+const stages = {
+  thinking: '正在思考', writing: '正在回复', command: '正在执行命令', files: '正在修改文件',
+  approval: '等待审批', working: '正在处理', finishing: '正在整理回复',
+}
+const actionStates = { running: '进行中', completed: '已完成', failed: '失败', declined: '已拒绝' }
+const changeKinds = { add: '新增', delete: '删除', update: '修改' }
+
+function node(tag, className, text) {
+  const element = document.createElement(tag)
+  element.className = className
+  if (text) element.textContent = text
+  return element
+}
+
+function setText(element, text) {
+  if (element.textContent !== text) element.textContent = text
+}
+
+function fileChange({ path, kind, moveTo, diff }) {
+  const file = node('div', 'changed-file')
+  const label = moveTo ? '移动' : changeKinds[kind] || '变更'
+  const name = redactPairing(path) + (moveTo ? ' → ' + redactPairing(moveTo) : '')
+  file.append(node('span', 'change-kind', label), node('code', 'change-path', name))
+  if (!diff) return file
+  const patch = node('pre', 'change-diff')
+  patch.tabIndex = 0
+  patch.setAttribute('aria-label', name + ' 的变更内容')
+  // Group adjacent lines of the same color without dropping blank lines.
+  const source = redactPairing(diff).replace(/\r\n?/g, '\n')
+  let block = '', color
+  for (const [line] of source.matchAll(/[^\n]*\n|[^\n]+$/g)) {
+    const next = /^(?:@@|--- |\+\+\+ )/.test(line) ? 'diff-header'
+      : kind === 'add' || (kind !== 'delete' && line[0] === '+') ? 'diff-add'
+      : kind === 'delete' || line[0] === '-' ? 'diff-delete' : 'diff-context'
+    if (block && next !== color) {
+      patch.append(node('span', color, block))
+      block = ''
+    }
+    color = next
+    block += line
+  }
+  if (block) patch.append(node('span', color, block))
+  file.append(patch)
+  return file
+}
+
+function actionRow() {
+  const item = node('div', 'turn-action')
+  const title = node('p', 'action-title')
+  const body = node('div', 'action-body')
+  const note = node('p', 'action-note', '内容已截断，请在电脑上查看完整记录。')
+  item.append(title, body, note)
+  let last
+  function update(action) {
+    const { kind, status, command, cwd, changes = [] } = action
+    const shell = kind === 'command'
+    setText(title, (shell ? '命令' : '文件变更') + ' · ' + (actionStates[status] || '状态未知'))
+    if (title.dataset.status !== status) title.dataset.status = status
+    if (note.hidden !== !action.truncated) note.hidden = !action.truncated
+    // Status-only updates must not reset a reader's selection or diff scroll position.
+    const content = shell ? [command, cwd] : changes
+    const signature = JSON.stringify(content)
+    if (signature === last) return
+    last = signature
+    body.replaceChildren()
+    if (shell) {
+      if (cwd) body.append(node('p', 'action-cwd', '工作目录 ' + redactPairing(cwd)))
+      body.append(node('pre', 'action-command', redactPairing(command) || '电脑未提供命令文本。'))
+    } else if (changes.length) {
+      for (const change of changes) body.append(fileChange(change))
+    } else {
+      body.append(node('p', 'action-note', '电脑未提供文件变更详情。'))
+    }
+  }
+  return { item, update }
+}
+
+// One native disclosure per turn. Long histories pay for the diffs only on demand.
+function activity() {
+  const details = node('details', 'turn-activity')
+  const summary = node('summary', 'activity-summary')
+  details.setAttribute('aria-live', 'off')
+  details.append(summary)
+  let actions = []
+  const rows = new Map()
+  function paint() {
+    if (!details.open) return
+    actions.forEach((action, index) => {
+      const row = rows.get(action.id) || actionRow()
+      rows.set(action.id, row)
+      row.update(action)
+      const current = details.children[index + 1]
+      if (row.item !== current) details.insertBefore(row.item, current || null)
+    })
+  }
+  details.ontoggle = paint
+  function update(next = []) {
+    actions = next
+    const ids = new Set(actions.map(action => action.id))
+    for (const [id, row] of rows) {
+      if (ids.has(id)) continue
+      row.item.remove()
+      rows.delete(id)
+    }
+    if (details.hidden !== !actions.length) details.hidden = !actions.length
+    const commands = actions.filter(action => action.kind === 'command').length
+    const files = actions.length - commands
+    const failed = actions.filter(action => action.status === 'failed').length
+    const declined = actions.filter(action => action.status === 'declined').length
+    setText(summary, [commands && commands + ' 条命令', files && files + ' 次文件变更',
+      failed && failed + ' 项失败', declined && declined + ' 项已拒绝'].filter(Boolean).join(' · '))
+    paint()
+  }
+  return { details, update }
 }
 
 // Device rather than screen width, so rotating a phone never reveals the installer.
@@ -112,6 +228,8 @@ export function mount(handlers) {
   const confirm = el('confirm')
   const approval = el('approval')
   const timeline = el('timeline')
+  const messages = el('messages')
+  let liveRow
   const drawer = el('drawer')
   const search = el('search')
   const filter = el('project-filter')
@@ -225,7 +343,8 @@ export function mount(handlers) {
     el('pairing-guide').hidden = !pairing || !code
     scanProblem(pairing || inChat ? '' : detail)
     el('retry').hidden = !retry
-    el('connection').hidden = !inChat || (phase === 'online' && (!detail || (next.canSend && !next.appending)))
+    el('connection').hidden = !inChat || (phase === 'online' &&
+      (!detail || (next.canSend && !next.appending) || (next.live && next.appending)))
     el('chat-detail').textContent = !inChat ? '' : detail ||
       (retry ? '请检查网络，保持电脑唤醒并打开 Codex。' : '正在连接电脑…')
     if (!inChat && confirm.open) confirm.close()
@@ -266,7 +385,8 @@ export function mount(handlers) {
     imageObserver?.disconnect()
     imageRequests.clear()
     states.clear()
-    el('messages').replaceChildren()
+    liveRow = null
+    messages.replaceChildren()
     el('empty').hidden = false
     if (!isDevice()) draft.value = ''
     else refreshThread()
@@ -387,20 +507,63 @@ export function mount(handlers) {
     return container
   }
 
-  function messageItem({ id, side, text, state, images }) {
-    const item = document.createElement('li')
-    const body = document.createElement('div')
-    const label = document.createElement('small')
-    item.className = side === 'me' || side === 'computer' ? side : 'system'
+  function messageRow(side, withActivity) {
+    const item = node('li', side === 'me' || side === 'computer' ? side : 'system')
+    const body = node('div', 'message-body')
+    const tools = side === 'computer' && withActivity ? activity() : null
+    if (tools) item.append(tools.details)
     body.dir = 'auto'
-    body.className = 'message-body'
+    item.append(body)
+    return { item, body, tools }
+  }
+
+  function atBottom() {
+    return timeline.scrollHeight - timeline.clientHeight - timeline.scrollTop <= 4
+  }
+
+  function live(snapshot) {
+    if (!snapshot) {
+      if (!liveRow) return
+      liveRow.item.remove()
+      liveRow = null
+      el('empty').hidden = Boolean(messages.firstElementChild || selection.loading || selection.error)
+      return
+    }
+    if (!view.paired || view.phase === 'pairing') return
+    const follow = atBottom()
+    if (!liveRow) {
+      liveRow = messageRow('computer', true)
+      liveRow.body.className = 'message-body live-text'
+      // Announce stage changes, not the entire growing reply on each update.
+      liveRow.body.setAttribute('aria-live', 'off')
+      liveRow.status = node('p', 'live-status')
+      liveRow.status.setAttribute('role', 'status')
+      liveRow.item.append(liveRow.status)
+      el('empty').hidden = true
+      messages.append(liveRow.item)
+    }
+    liveRow.tools.update(snapshot.actions)
+    setText(liveRow.body, redactPairing(snapshot.text))
+    setText(liveRow.status, stages[snapshot.stage] || stages.working)
+    if (follow) timeline.scrollTop = timeline.scrollHeight
+  }
+
+  function messageItem({ id, side, text, state, images, actions }, row = messageRow(side, actions?.length)) {
+    const { item, body, tools } = row
+    if (row.status) {
+      row.status.remove()
+      body.className = 'message-body'
+      body.removeAttribute('aria-live')
+    }
+    tools?.update(actions)
     renderRichText(body, text || '', { onPreview })
     if (Array.isArray(images)) {
       for (const image of images) if (image) body.append(messageImage(image))
     }
+    const label = document.createElement('small')
     label.textContent = state || ''
     label.hidden = !state
-    item.append(body, label)
+    item.append(label)
     if (id != null) states.set(id, label)
     return item
   }
@@ -412,15 +575,23 @@ export function mount(handlers) {
     const before = timeline.scrollHeight
     const top = timeline.scrollTop
     el('empty').hidden = true
-    list.prepend(...messages.map(messageItem))
+    list.prepend(...messages.map(message => messageItem(message)))
     timeline.scrollTop = initial ? timeline.scrollHeight : top + timeline.scrollHeight - before
   }
 
   function addMessage(message) {
+    if (message.side === 'computer' && liveRow) {
+      const follow = atBottom()
+      messageItem(message, liveRow)
+      liveRow = null
+      if (follow) timeline.scrollTop = timeline.scrollHeight
+      return
+    }
     const atEnd = timeline.scrollHeight - timeline.clientHeight - timeline.scrollTop < 40
     const item = messageItem(message)
     el('empty').hidden = true
-    el('messages').append(item)
+    if (liveRow) messages.insertBefore(item, liveRow.item)
+    else messages.append(item)
     if (message.side === 'me' || atEnd) {
       const tall = item.offsetHeight > timeline.clientHeight
       timeline.scrollTop = tall ? timeline.scrollHeight - item.offsetHeight - 18 : timeline.scrollHeight
@@ -533,6 +704,7 @@ export function mount(handlers) {
     if (!isDevice()) return
     const oldId = selection.thread?.id
     if (oldId !== next.thread?.id) {
+      live(null)
       clearAttachment()
       closePreview()
       if (oldId != null && draft.value) drafts.set(oldId, draft.value)
@@ -883,7 +1055,7 @@ export function mount(handlers) {
   }
   refresh()
   return {
-    render, addMessage, updateMessage, clearMessages, prependMessages, setCatalog, setThread,
+    render, addMessage, updateMessage, clearMessages, prependMessages, live, setCatalog, setThread,
     toast, showScanner, hideScanner, scanProblem, showApproval, hideApproval,
   }
 }

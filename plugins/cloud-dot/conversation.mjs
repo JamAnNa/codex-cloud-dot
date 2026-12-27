@@ -7,6 +7,7 @@ import WebSocket from './vendor/ws/wrapper.mjs';
 import { command, localOptions } from './host.mjs';
 import { validId } from './wake.mjs';
 import { validImage } from './media.mjs';
+import { visibleAnswer } from './live.mjs';
 
 function failure(code) {
   return Object.assign(new Error(code), { code });
@@ -102,7 +103,7 @@ export async function sendTurn(threadId, text, options = {}) {
 
 // Only the creator can stream the initial reply for an unsaved thread.
 export async function sendConnectedTurn(ws, threadId, text,
-  { signal, onStatus, onApproval, image, onImage, allowSteer = false, onSteerReady } = {}, mode = 'resume') {
+  { signal, onStatus, onApproval, image, onImage, allowSteer = false, onSteerReady, onClientInput, onAction } = {}, mode = 'resume') {
   validate(threadId, text, image);
   if (signal?.aborted) throw failure('aborted');
   const home = localOptions.env.CODEX_HOME;
@@ -203,6 +204,7 @@ export async function sendConnectedTurn(ws, threadId, text,
 
     function start() {
       sent = true;
+      onClientInput?.(clientId);
       const params = { threadId, clientUserMessageId: clientId, input: userInput(text, image) };
       if (expectedTurnId) request('turn/steer', { ...params, expectedTurnId });
       else request('turn/start', params);
@@ -227,6 +229,7 @@ export async function sendConnectedTurn(ws, threadId, text,
         const pending = { id, clientId, resolve, reject };
         steers.set(id, pending);
         messageIds.set(clientId, id);
+        onClientInput?.(clientId);
         pending.timer = setTimeout(() => settle(pending, 'unconfirmed'), 20000);
         try {
           send('turn/steer', { threadId, expectedTurnId: turnId, clientUserMessageId: clientId,
@@ -360,18 +363,14 @@ export async function sendConnectedTurn(ws, threadId, text,
         if (item.type === 'userMessage') return userMessage(item.clientId);
         // A joined turn can still be streaming a reply to the previous input.
         if (expectedTurnId && !matched) return;
+        if (onAction && ['commandExecution','fileChange'].includes(item.type)) onAction(item);
         if (onImage && (item.type === 'imageView' || item.type === 'imageGeneration')) {
           if (item.type === 'imageGeneration' && item.status === 'completed' && !item.failure) generated = true;
           media.push(item);
         }
         if (item.type !== 'agentMessage') return;
-        // Some providers omit phase. Only consider the last completed
-        // assistant item and never return deltas, commentary or tool data.
-        const terminal = item.phase == null || item.phase === 'final_answer';
-        const display = item.moderation?.display?.mode;
         fileEnvironment = item.fileEnvironment;
-        answer = terminal && !item.delivery && !item.moderation?.moderated &&
-          (!display || display === 'show') ? item.text : null;
+        answer = visibleAnswer(item) ? item.text : null;
       } else if (params.turn?.id === turnId) {
         if (params.turn.status === 'interrupted') return finish('interrupted');
         if (params.turn.status !== 'completed') return finish('turn_failed');

@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "cloud-dot",
-  "version": "1.12.18",
+  "version": "1.12.19",
   "description": "在插件页直接扫码配对，在手机上切换项目、浏览和新建对话、收发消息并逐次审批。",
   "author": {
     "name": "JamAnNa"

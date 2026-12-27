@@ -33,7 +33,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
   let bindingId = restored?.bindingId;
   let channel, candidate, challenge, client, online = false, timer;
   let monitor, pairedElsewhere = false, approvalInProgress = false, lastSequence = 0;
-  let imageSupport = false, perThread = false;
+  let imageSupport = false, perThread = false, live = false, stopWatch;
   const tasks = new Map();
   const isCurrent = () => store.isCurrent(bindingId);
   async function account() {
@@ -88,6 +88,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
   function stop(reason) {
     if (phase === 'closed') return;
     phase = 'closed';
+    stopWatch?.();
     deadline.abort();
     clearInterval(monitor);
     view.close();
@@ -122,7 +123,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
 
   function notifyReady() {
     notify({ type: 'ready', busy: tasks.size > 0, scope, active: view.selected, images: imageSupport,
-      perThread, tasks: perThread ? Array.from(tasks.values(), taskState) : undefined });
+      perThread, live, tasks: perThread ? Array.from(tasks.values(), taskState) : undefined });
   }
 
   function report(task, state) {
@@ -211,14 +212,43 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
     notify({ type: 'failed', id, threadId, reason: allowed.includes(error?.code) ? error.code : 'unconfirmed' });
   }
 
+  // A new selection always invalidates the previous subscription, even when
+  // switching back to the same thread before queued frames arrive.
+  function observe(subscription) {
+    stopWatch?.();
+    stopWatch = null;
+    if (!live || !view.loaded || !catalog.watch) return;
+    const threadId = view.selected;
+    const session = challenge;
+    const active = () => online && session === challenge && view.selected === threadId && !deadline.signal.aborted;
+    stopWatch = catalog.watch(threadId, async (event, valid = () => true) => {
+      if (!active() || !await isCurrent() || !active() || !valid()) return;
+      const packet = { ...event, threadId, subscription };
+      if (event.message) packet.message = bounded(event.message);
+      notify(packet);
+    });
+  }
+
+  // Leave room for envelope fields, including escaped text and optional image handles.
+  function bounded({ text = '', images, actions, side }) {
+    const body = text.length > 9500 ? text.slice(0, 9500) + '\n\n（较长的回复已截断，全文请在电脑上查看。）' : text;
+    const item = { side, text: body, images: imageSupport ? images : undefined, actions: live ? actions : undefined };
+    if (Buffer.byteLength(JSON.stringify(item)) > 60000) {
+      item.text = body.slice(0, 6000) + '\n（内容较长，全文请在电脑上查看。）';
+      item.images = item.images?.slice(0, 8);
+    }
+    return item;
+  }
+
   async function navigate(packet) {
     if (!validId(packet.id)) return;
     if (!perThread && tasks.size && packet.type !== 'catalog') return fail(packet.id, problem('thread_busy'));
     const token = challenge;
     try {
-      const result = await view.navigate(packet);
+      const result = await view.navigate({ ...packet, actions: live });
       if (await isCurrent() && token === challenge) {
         notify({ type: 'result', id: packet.id, ...result });
+        if (packet.type === 'select' || packet.type === 'create') observe(packet.id);
         if (packet.type === 'select') showNextApproval();
       }
     } catch (error) { if (token === challenge) fail(packet.id, error); }
@@ -261,7 +291,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
       const answer = await view.send(threadId, text, {
         image,
         signal: deadline.signal,
-        allowSteer: perThread,
+        allowSteer: perThread, actions: live,
         onSteerReady(steer) {
           task.steer = steer;
           report(task);
@@ -271,11 +301,9 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
       });
       if (deadline.signal.aborted || !await isCurrent()) return;
       await account();
-      const max = 9500;
-      const body = typeof answer === 'string' ? answer : answer.text || '';
-      const images = imageSupport ? answer.images : undefined;
-      const reply = body.length > max ? body.slice(0, max) + '\n\n（较长的回复已截断，全文请在电脑上查看。）' : body;
-      result = { type: 'reply', id, threadId, text: reply || (images?.length ? '' : '收到图片，请刷新手机页面查看。'), images };
+      const message = bounded(typeof answer === 'string' ? { text:answer } : answer);
+      if (!message.text && !message.images?.length && !message.actions?.length) message.text = '收到图片，请刷新手机页面查看。';
+      result = { type:'reply', id, threadId, ...message };
     } catch (error) {
       result = { error: error || problem('unconfirmed') };
     } finally {
@@ -325,7 +353,9 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
     function reset(connected) {
       online = false;
       client = challenge = null;
-      imageSupport = perThread = false;
+      stopWatch?.();
+      stopWatch = null;
+      imageSupport = perThread = live = false;
       lastSequence = 0;
       seen.clear();
       candidate = null;
@@ -364,8 +394,9 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
           online = true;
           imageSupport = packet.images === true;
           perThread = packet.perThread === true;
+          live = perThread && packet.live === true;
           try { await account(); }
-          catch { notify({ type: 'locked' }); return; }
+          catch { stopWatch?.(); notify({ type: 'locked' }); return; }
           notifyReady();
           showNextApproval();
           return;
@@ -375,7 +406,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
         lastSequence = packet.seq;
         if (packet.type === 'disconnect') return revoke();
         try { await account(); }
-        catch { notify({ type: 'locked' }); return; }
+        catch { stopWatch?.(); notify({ type: 'locked' }); return; }
         if (['catalog','select','older','create'].includes(packet.type)) return navigate(packet);
         if (packet.type === 'image_get') return readImage(packet);
         if (packet.type === 'decision' && ['accept', 'decline'].includes(packet.choice)) {

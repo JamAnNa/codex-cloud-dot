@@ -4,6 +4,8 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import { openProxy, sendConnectedTurn } from './conversation.mjs';
 import { localOptions } from './host.mjs';
 import { validId } from './wake.mjs';
+import { liveFeed } from './live.mjs';
+import { turnActions } from './actions.mjs';
 import { createMedia, withoutImages } from './media.mjs';
 
 const sources = ['cli', 'vscode', 'appServer'];
@@ -77,12 +79,16 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
   const home = localOptions.env.CODEX_HOME;
   const pending = new Map(), fresh = new Set(), sending = new Set();
   const media = createMedia(home, request);
+  const mobileInput = new Set();
+  let observer, recent;
   let owner = expectedIdentity, seq = 0, ready, proxy, closed;
   const abort = () => stop('aborted');
 
   function stop(code) {
     if (closed) return;
     closed = code;
+    observer?.close();
+    recent = null;
     signal?.removeEventListener('abort', abort);
     for (const request of pending.values()) {
       clearTimeout(request.timer);
@@ -113,8 +119,10 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
     let msg;
     try { msg = JSON.parse(data); } catch { return stop('host_unavailable'); }
     if (msg.method === 'account/updated' && owner && msg.params?.reason !== 'workspaceRoutingReady') {
+      observer?.close();
       void identity().catch(() => stop('account_changed'));
     }
+    if (msg.method && msg.id === undefined) observer?.receive(msg);
     if (msg.method || !pending.has(msg.id)) return;
     const entry = pending.get(msg.id);
     pending.delete(msg.id);
@@ -186,7 +194,20 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
     return brief(thread);
   }
 
-  async function history(id, { cursor } = {}) {
+  async function project(thread, turn, live, actions) {
+    const messages = await media.messages(thread, turn, safeText, live);
+    if (actions) {
+      const details = turnActions(turn.items, safeText);
+      if (details.length) {
+        const last = messages.at(-1);
+        if (last?.side === 'computer') last.actions = details;
+        else if (turn.status !== 'inProgress') messages.push({ side: 'computer', text: '', actions: details });
+      }
+    }
+    return messages;
+  }
+
+  async function history(id, { cursor, actions = false } = {}) {
     const thread = await get(id);
     media.select(id);
     if (fresh.has(id)) return { messages: [], nextCursor: null };
@@ -197,13 +218,94 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
         threadId: id, sortDirection: 'desc', itemsView: 'full', limit, cursor
       }, 'history_failed');
       await identity();
+      if (!cursor) {
+        const latest = page.data[0];
+        recent = { id, historyIds: latest?.items.filter(item => item.type === 'userMessage').map(item => item.id) ?? [] };
+      }
       const out = { messages: [], nextCursor: page.nextCursor ?? null };
-      for (const turn of page.data.reverse()) out.messages.push(...await media.messages(thread, turn, safeText));
+      for (const turn of page.data.reverse()) out.messages.push(...await project(thread, turn, false, actions));
       await identity();
       if (size(out) <= budget) return out;
       if (page.data.length === 1) return fitTurn(out);
     }
     throw failure('history_failed');
+  }
+
+  // Observe only the phone's selected, authorized thread. A read never takes a
+  // writer from another process. Attach only to a thread already in this service.
+  function watch(threadId, publish) {
+    observer?.close();
+    let stopped = false, subscribing = false, subscribed = false, thread;
+    let queue = Promise.resolve(), authorizedTurn;
+    const feed = liveFeed({
+      threadId, safeText,
+      historyIds: recent?.id === threadId ? recent.historyIds : [],
+      ownInput: id => mobileInput.has(id),
+      ownTurn: () => sending.has(threadId),
+      emit(event) {
+        queue = queue.then(async () => {
+          if (stopped || closed) return;
+          if (event.type === 'live') {
+            if (event.turnId !== authorizedTurn) {
+              await identity();
+              authorizedTurn = event.turnId;
+            }
+            if (feed.current(event.turnId)) return publish(event, () => feed.current(event.turnId));
+            return;
+          }
+          const input = event.type === 'desktop_input';
+          const turn = input ? { items:[event.item], status:'inProgress' } : event.turn;
+          const row = thread ?? await get(threadId);
+          const [message] = await project(row, turn, !input, !input);
+          await identity();
+          if (stopped || closed) return;
+          if (message || !input) await publish({ type:event.type, turnId:event.turnId,
+            message, status:turn.status }, () => !stopped && !closed);
+        }).catch(() => {});
+      }
+    });
+    const unsubscribe = () => {
+      if (subscribed && !closed && !sending.has(threadId) && !fresh.has(threadId) &&
+          observer?.threadId !== threadId) {
+        request('thread/unsubscribe', { threadId }).catch(() => {});
+      }
+    };
+    const close = () => {
+      if (stopped) return;
+      stopped = true;
+      feed.close();
+      if (observer?.close === close) observer = null;
+      unsubscribe();
+    };
+    async function subscribe() {
+      if (stopped || closed || subscribed || subscribing || sending.has(threadId) || fresh.has(threadId)) return;
+      subscribing = true;
+      try {
+        thread = await get(threadId);
+        if (stopped) return;
+        const loaded = await request('thread/loaded/list', {});
+        if (stopped || !loaded.data.includes(threadId)) return;
+        const read = await request('thread/read', {threadId, includeTurns:false});
+        if (stopped || read.thread?.id !== threadId || !['idle','active'].includes(read.thread.status?.type) ||
+            sending.has(threadId)) return;
+        const reply = await request('thread/resume', {threadId, excludeTurns:true});
+        subscribed = reply.thread?.id === threadId;
+        if (stopped) unsubscribe();
+      } finally { subscribing = false; }
+    }
+    observer = {
+      threadId, close,
+      receive(msg) {
+        if (msg.params?.threadId !== threadId) return;
+        if (msg.method === 'thread/status/changed') {
+          if (msg.params.status?.type === 'notLoaded') subscribed = false;
+          if (msg.params.status?.type === 'active') void subscribe().catch(() => {});
+        }
+        feed.receive(msg);
+      }
+    };
+    void subscribe().catch(() => {});
+    return close;
   }
 
   async function image(threadId, imageId) {
@@ -228,6 +330,7 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
   async function send(id, text, options = {}) {
     if (sending.has(id)) throw failure('thread_busy');
     sending.add(id);
+    const clients = new Set();
     try {
       // Do not reset another thread's image cache after an asynchronous lookup.
       media.select(id);
@@ -247,20 +350,30 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
       });
       const items = [];
       const answer = await sendConnectedTurn(proxy.ws, id, text,
-        { ...options, onSteerReady: exposeSteer, onApproval: guarded, onImage: item => items.push(item) },
+        { ...options, onSteerReady: exposeSteer, onApproval: guarded, onImage: item => items.push(item),
+          onClientInput: clientId => { clients.add(clientId); mobileInput.add(clientId); },
+          onAction: item => {
+            if (!options.actions) return;
+            const { aggregatedOutput, ...action } = item;
+            items.push(action);
+          } },
         fresh.has(id) ? 'new' : 'resume');
       fresh.delete(id);
       await identity();
       items.push({ type: 'agentMessage', text: answer });
-      const [message] = await media.messages(thread, { items, status: 'completed' }, safeText, true);
+      const [message] = await project(thread, { items, status:'completed' }, true, options.actions);
       await identity();
       if (!message) throw failure('no_reply');
+      if (message.actions) return { text: message.text, images: message.images, actions: message.actions };
       return message.images ? { text: message.text, images: message.images } : message.text;
     } catch (error) {
       if (closed === 'account_changed') throw failure(closed);
       throw error;
-    } finally { sending.delete(id); }
+    } finally {
+      sending.delete(id);
+      for (const client of clients) mobileInput.delete(client);
+    }
   }
 
-  return { identity, list, get, history, image, create, send, close: abort };
+  return { identity, list, get, history, image, create, send, watch, close: abort };
 }

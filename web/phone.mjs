@@ -24,6 +24,42 @@ export function createPhone({ origin, ui, store, socket }) {
   let channel, client, challenge, pairing, saved, phase = 'unpaired', code;
   let generation = 0, timer, connected = false;
   let perThread = false, legacyBusy = false;
+  let realtime = false, subscription, preview;
+  function clearLive() {
+    preview = null;
+    ui.live?.(null);
+  }
+
+  function receiveLive(data) {
+    if (!realtime || !subscription || data.subscription !== subscription ||
+        !selected || data.threadId !== selected.id || !data.turnId) return;
+    if (data.type === 'desktop_input') {
+      if (data.message?.side === 'me') ui.addMessage(data.message);
+      return;
+    }
+    if (data.type === 'desktop_end') {
+      if (preview && preview.turnId !== data.turnId) return;
+      if (data.message?.side === 'computer') ui.addMessage(data.message);
+      else if (data.status === 'interrupted' || data.status === 'failed') {
+        ui.addMessage({side:'system', text:data.status === 'interrupted' ? failures.interrupted : failures.turn_failed});
+      }
+      clearLive();
+      render('online');
+      return;
+    }
+    const first = preview?.turnId !== data.turnId;
+    if (first) {
+      clearLive();
+      preview = { turnId:data.turnId, text:'', actions:[] };
+    }
+    if (typeof data.delta !== 'string' || !Number.isInteger(data.offset) ||
+        data.offset < 0 || data.offset > preview.text.length) return;
+    preview.text = preview.text.slice(0, data.offset) + data.delta;
+    preview.stage = data.stage;
+    if (Array.isArray(data.actions)) preview.actions = data.actions;
+    ui.live?.(preview);
+    if (first) render('online');
+  }
   // Keep only routing and delivery state in memory. Never replay an uncertain request.
   const tasks = new Map(), notices = new Map();
   const taskKey = () => perThread ? selected?.id : '';
@@ -163,7 +199,11 @@ export function createPhone({ origin, ui, store, socket }) {
     const type = switching.type;
     clearTimeout(switching.timer);
     switching = null;
-    if (type !== 'older') cancelImages();
+    if (type !== 'older') {
+      cancelImages();
+      clearLive();
+      subscription = data.id;
+    }
     if (perThread && approval && approval.threadId !== data.thread.id) clearApproval();
     selected = remember(data.thread);
     pref = selected.id;
@@ -212,12 +252,14 @@ export function createPhone({ origin, ui, store, socket }) {
       detail = '请从对话列表选择项目和对话，或新建对话。';
     }
     ui.render({ phase, detail, code, images: imageSupport, device: isDevice() && !lockNotice, navigating,
-      working, perThread, appending, activity, paired: Boolean(saved),
+      working, perThread, appending, activity, live:Boolean(preview), paired: Boolean(saved),
       canSend: Boolean(saved) && phase === 'online' && connected && (!working || appending) && !navigating && (!isDevice() || !!selected) });
   }
 
   function lost() {
-    imageSupport = false;
+    imageSupport = realtime = false;
+    subscription = null;
+    clearLive();
     cancelImages();
     clearApproval();
     cancelNavigation();
@@ -285,7 +327,7 @@ export function createPhone({ origin, ui, store, socket }) {
           client = crypto.randomUUID();
           challenge = data.challenge;
           if (pairing) await send({ type: 'pair', scope, secret: pairing.next });
-          else await send({ type: 'hello', scope: saved?.scope, images: isDevice(), perThread: isDevice() });
+          else await send({ type: 'hello', scope: saved?.scope, images: isDevice(), perThread: isDevice(), live: isDevice() && typeof ui.live === 'function' });
           return;
         }
         if (!client || data.client !== client || data.challenge !== challenge) return;
@@ -311,6 +353,8 @@ export function createPhone({ origin, ui, store, socket }) {
           cancelImages();
           imageSupport = false;
           lockNotice = true;
+          subscription = null;
+          clearLive();
           clearApproval();
           tasks.clear();
           notices.clear();
@@ -327,6 +371,7 @@ export function createPhone({ origin, ui, store, socket }) {
           lockNotice = false;
           const old = currentTask();
           perThread = isDevice() && data.perThread === true && Array.isArray(data.tasks);
+          realtime = perThread && data.live === true;
           tasks.clear();
           if (perThread) {
             for (const task of data.tasks) {
@@ -345,6 +390,7 @@ export function createPhone({ origin, ui, store, socket }) {
           return;
         }
         if (!connected) return;
+        if (['live','desktop_input','desktop_end'].includes(data.type)) return receiveLive(data);
         if ((data.type === 'image_result' || data.type === 'failed') && finishImage(data)) return;
         if (data.type === 'result') return receivePage(data);
         if (data.type === 'failed' && data.id && (listing?.id === data.id || switching?.id === data.id)) {
@@ -438,8 +484,9 @@ export function createPhone({ origin, ui, store, socket }) {
         } else notices.set(key, note);
       } else if (current) {
         ui.updateMessage(data.id, follow ? '已追加到当前任务' : '已送达');
-        if (!follow) ui.addMessage({ side: 'computer', text: data.text, images: data.images });
+        if (!follow) ui.addMessage({ side: 'computer', text: data.text, images: data.images, actions: data.actions });
       }
+      if (current && !follow) clearLive();
       if (isDevice() && data.type === 'reply' && !listing) list(catalog.query);
     } else return;
     render('online');

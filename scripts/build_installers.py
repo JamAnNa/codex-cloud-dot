@@ -29,7 +29,7 @@ SHA256 = {
 
 # Only package the plugin's files, never a developer's entire working directory.
 FILES = """
-LICENSE plugin.json mcp.json server.mjs host.mjs catalog.mjs conversation.mjs
+LICENSE plugin.json mcp.json server.mjs host.mjs catalog.mjs conversation.mjs live.mjs actions.mjs
 device-manager.mjs device-store.mjs device-view.mjs link.mjs media.mjs pairing.mjs
 panel.mjs relay-settings.mjs wake.mjs desktop/bridge.mjs desktop/index.html
 desktop/page.mjs desktop/style.css skills/cloud-dot-info/SKILL.md vendor/mcp-apps.js

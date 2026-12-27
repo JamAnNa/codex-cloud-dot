@@ -226,7 +226,8 @@ export function createMedia(home, request) {
     }
     for (const item of turn.items) {
       if (item.type === 'agentMessage') last = item;
-      if (item.type !== 'userMessage' || live) continue;
+      if (item.type !== 'userMessage' || live || item.hidden || item.visible === false || item.delivery ||
+          item.moderation?.moderated || (item.moderation?.display && item.moderation.display.mode !== 'show')) continue;
       const { raw, links } = splitImages(item.content.filter(x => x.type === 'text' && typeof x.text === 'string')
         .map(x => x.text).join('\n'));
       const text = safeText(raw);
@@ -238,7 +239,7 @@ export function createMedia(home, request) {
       await appendLinks(images, links);
       if (text || images.length) output.push({ side: 'me', text, ...(images.length && { images }) });
     }
-    if (turn.status !== 'completed' || last?.delivery || last?.moderation?.moderated ||
+    if (turn.status !== 'completed' || last?.hidden || last?.visible === false || last?.delivery || last?.moderation?.moderated ||
         (last?.phase != null && last.phase !== 'final_answer') ||
         (last?.moderation?.display && last.moderation.display.mode !== 'show')) return output;
 

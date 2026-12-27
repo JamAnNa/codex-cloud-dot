@@ -5,6 +5,10 @@ const maxBitmap = maxBase64 + 32
 const redacted = '已隐藏配对凭据'
 const pairing = /(?:cloud-dot(?::|%3a)pair(?::|%3a)v\d+(?::|%3a)|(?:[#?&]|%23|%3f|%26)(?:pair|grant|panelToken)(?:=|%3d)|["']?panelToken["']?\s*:\s*["']?)[\w.%~+-]+/gi
 
+export function redactPairing(text) {
+  return String(text ?? '').replace(pairing, redacted)
+}
+
 export function isInlineBitmap(src) {
   if (typeof src !== 'string' || src.length > maxBitmap) return false
   const prefix = /^data:image\/(png|jpe?g|gif|webp);base64,/i.exec(src)
@@ -280,7 +284,7 @@ function complex(text) {
 export function renderRichText(container, text, { onPreview } = {}) {
   container.classList.add('rich')
   container.replaceChildren()
-  const safe = String(text ?? '').replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(pairing, redacted)
+  const safe = redactPairing(String(text ?? '').replace(/\r\n?|[\u2028\u2029]/g, '\n'))
   if (complex(safe)) {
     container.append(element('p', safe))
     return
