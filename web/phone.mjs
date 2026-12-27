@@ -21,7 +21,38 @@ const failures = {
 };
 const uncertain = '未能确认结果，请先查看电脑端，避免重复发送。';
 export function createPhone({ origin, ui, store, socket, onPush, onUnpair, foreground, online = () => true }) {
-  let pushRequest, pushOffered = false, pushEnabled = false;
+  let pushRequest, pushOffered = false, pushEnabled = false, canCheckPush = false;
+  let pushCheck, connectorVersion;
+
+  function syncPush(offer, version) {
+    connectorVersion = typeof version === 'string' && /^\d{1,6}\.\d{1,2}\.\d{1,8}$/.test(version) ? version : undefined;
+    pushOffered = isDevice() && typeof offer?.key === 'string' && !!offer.key;
+    pushEnabled = pushOffered && offer.enabled === true;
+    if (onPush && isDevice()) onPush(offer || {}, connectorVersion);
+  }
+
+  function finishCheck(ok) {
+    if (!pushCheck) return;
+    clearTimeout(pushCheck.timer);
+    pushCheck.resolve(ok);
+    pushCheck = null;
+  }
+
+  function checkPush() {
+    if (!connected || !isDevice() || pushRequest || pushCheck) return Promise.resolve(false);
+    // An older connector only sends its capabilities on hello. Reconnect
+    // without resetting the saved binding or replaying user input.
+    if (!canCheckPush) {
+      if (tasks.size || approval || switching) return Promise.resolve(false);
+      attach();
+      return Promise.resolve(true);
+    }
+    const id = crypto.randomUUID();
+    return new Promise(resolve => {
+      pushCheck = {id, resolve, timer:setTimeout(() => finishCheck(false), 8000)};
+      send({type:'push_check',id}).catch(() => { if (pushCheck?.id === id) finishCheck(false); });
+    });
+  }
   function finishPush(ok) {
     if (!pushRequest) return;
     const request = pushRequest;
@@ -293,7 +324,8 @@ export function createPhone({ origin, ui, store, socket, onPush, onUnpair, foreg
   }
 
   function lost() {
-    pushOffered = false;
+    pushOffered = canCheckPush = false;
+    finishCheck(false);
     finishPush(false);
     onPush?.(null);
     imageSupport = realtime = false;
@@ -398,7 +430,8 @@ export function createPhone({ origin, ui, store, socket, onPush, onUnpair, foreg
           cancelImages();
           imageSupport = false;
           lockNotice = true;
-          pushOffered = false;
+          pushOffered = canCheckPush = false;
+          finishCheck(false);
           finishPush(false);
           onPush?.(null);
           subscription = null;
@@ -420,9 +453,8 @@ export function createPhone({ origin, ui, store, socket, onPush, onUnpair, foreg
           const old = currentTask();
           perThread = isDevice() && data.perThread === true && Array.isArray(data.tasks);
           realtime = perThread && data.live === true;
-          pushOffered = isDevice() && typeof data.push?.key === 'string';
-          pushEnabled = pushOffered && data.push.enabled === true;
-          if (onPush && isDevice()) onPush(data.push || {});
+          canCheckPush = data.pushCheck === true;
+          syncPush(data.push, data.connectorVersion);
           tasks.clear();
           if (perThread) {
             for (const task of data.tasks) {
@@ -441,13 +473,20 @@ export function createPhone({ origin, ui, store, socket, onPush, onUnpair, foreg
           return;
         }
         if (!connected) return;
+        if (data.type === 'push_info') {
+          if (data.id && pushCheck?.id === data.id) {
+            finishCheck(true);
+            syncPush(data.push, data.connectorVersion);
+          }
+          return;
+        }
         if (data.type === 'push_result') {
           if (data.id && data.id === pushRequest?.id) finishPush(data.ok === true);
           return;
         }
         if (data.type === 'push_expired' && pushOffered) {
           pushEnabled = false;
-          onPush?.({key:data.key, enabled:false, expired:true});
+          onPush?.({key:data.key, enabled:false, expired:true},connectorVersion);
           return;
         }
         if (['live','desktop_input','desktop_end'].includes(data.type)) return receiveLive(data);
@@ -590,7 +629,7 @@ export function createPhone({ origin, ui, store, socket, onPush, onUnpair, foreg
       if (saved) attach();
       else render('unpaired');
     },
-    pair, submit, loadImage, setPush, openNotification, retry: attach,
+    pair, submit, loadImage, setPush, checkPush, openNotification, retry: attach,
     search: query => list(query),
     more: () => list(catalog.query, true),
     select: threadId => request('select', {threadId}),

@@ -132,7 +132,7 @@ async function pairedThreads(t, {live = false, startA = true, trace = false, pus
     }),
     store:{isCurrent:async id => id === restored.bindingId,
       ...push && {
-        readPush:async () => push.record,
+        readPush:async () => { if (push.unavailable) throw Error('device_store_unavailable'); return push.record; },
         writePush:async (id,record) => { push.record=structuredClone(record);return true; },
         clearPush:async () => { push.record=null;return true; }
       }},
@@ -175,7 +175,7 @@ async function pairedThreads(t, {live = false, startA = true, trace = false, pus
   t.after(() => {phone?.suspend(); desktop.close();});
   async function open() {
     phone = createPhone({origin:testOrigin, ui, store, socket:url => socket = relay(url),
-      onPush:push && (state=>{push.state=state;}), foreground:() => push?.visible
+      onPush:push && ((state,version)=>{push.state=state;push.version=version;}), foreground:() => push?.visible
     });
     await phone.init();
   }
@@ -254,6 +254,28 @@ function fakeSubscription() {
   return {endpoint:'https://fcm.googleapis.com/fcm/send/fixture-only',
     keys:{p256dh:generateKeys().publicKey, auth:randomBytes(16).toString('base64url')}};
 }
+
+test('the connected process reports its version and can renew its push offer without resetting a task',async t=>{
+  const push={received:[],unavailable:true,record:null};
+  const pair=await pairedThreads(t,{push});
+  assert.match(push.version,/^\d+\.\d+\.\d+$/);
+  assert.deepEqual(push.state,{error:true});
+  assert.equal(pair.view.working,true);
+  push.unavailable=false;
+  assert.equal(await pair.phone.checkPush(),true);
+  assert.ok(push.state.key);
+  const key=push.state.key;
+  assert.equal(push.state.enabled,false);
+  assert.equal(push.record,null);
+  await pair.phone.setPush(fakeSubscription(),key);
+  assert.equal(await pair.phone.checkPush(),true);
+  assert.deepEqual(push.state,{key,enabled:true});
+  assert.equal(pair.view.working,true);
+  assert.equal(pair.calls.length,1);
+  await pair.phone.setPush(null);
+  pair.replyA();
+  await until(()=>!pair.view.working,'original task completed after recheck');
+});
 
 test('explicit opt-in, closing the phone, approval and completion use only two fixed notification kinds',async t=>{
   const push={received:[],record:null,visible:false};

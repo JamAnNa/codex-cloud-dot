@@ -1,4 +1,5 @@
 import { randomInt, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import WebSocket from './vendor/ws/wrapper.mjs';
 import qrcode from './vendor/qrcode.mjs';
 import { connect, credentials, qrPayload, secret } from './link.mjs';
@@ -8,6 +9,9 @@ import { validId } from './wake.mjs';
 import { notifications } from './notifications.mjs';
 import { normalizeRelayOrigin } from './relay-settings.mjs';
 
+// Report the version of the connector serving this socket, not a newer
+// package that may have been installed while this process was busy.
+const {version: connectorVersion} = JSON.parse(readFileSync(new URL('./plugin.json',import.meta.url),'utf8'));
 const inviteLife = 180000;
 const scope = 'device-v1';
 
@@ -141,8 +145,14 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
     return { threadId, id, state, followId, reviewing, canSteer: Boolean(task.steer && !reviewing && !followId) };
   }
 
+  async function readPushOffer() {
+    if (!reminders) return { unavailable:true };
+    try { return await reminders.offer() || { error:true }; }
+    catch { return { error:true }; }
+  }
+
   function notifyReady() {
-    notify({ type: 'ready', push:pushOffer, busy: tasks.size > 0, scope, active: view.selected, images: imageSupport,
+    notify({ type: 'ready', connectorVersion, pushCheck:!!reminders, push:pushOffer, busy: tasks.size > 0, scope, active: view.selected, images: imageSupport,
       perThread, live, progress:progressEnabled, tasks: perThread ? Array.from(tasks.values(), taskState) : undefined });
   }
 
@@ -430,10 +440,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
           progressEnabled = live && packet.progress === true;
           try { await account(); }
           catch { stopWatch?.(); notify({ type: 'locked' }); return; }
-          if (packet.push === true && reminders) {
-            try { pushOffer = await reminders.offer(); }
-            catch { pushOffer = {error:true}; }
-          }
+          if (packet.push === true) pushOffer = await readPushOffer();
           if (packet.challenge !== challenge || !online) return;
           notifyReady();
           showNextApproval();
@@ -449,6 +456,13 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
         }
         try { await account(); }
         catch { stopWatch?.(); notify({ type: 'locked' }); return; }
+        if (packet.type === 'push_check' && validId(packet.id)) {
+          const offer = await readPushOffer();
+          if (packet.challenge !== challenge || !online) return;
+          pushOffer = offer;
+          notify({type:'push_info',id:packet.id,connectorVersion,push:offer});
+          return;
+        }
         if (packet.type === 'push_set' && validId(packet.id)) {
           let ok = false;
           if (pushOffer?.key && reminders) {

@@ -91,7 +91,7 @@ export function mountPairing({ control, initial }) {
     } else if (paired) {
       if (pairedElsewhere) {
         status = '其他窗口已连接'
-        detail = '另一个 Codex 窗口正在维护连接。你仍可以在这里解除配对。'
+        detail = '手机正连接到另一个 Codex 进程。若更新后通知仍不可用，请等任务完成，完全退出 Codex 再打开，无需解除配对。'
       } else if (online) {
         status = '手机在线'
       } else {

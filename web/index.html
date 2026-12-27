@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-  <meta name="application-version" content="1.12.23">
+  <meta name="application-version" content="1.12.24">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Cloud DOT">
@@ -191,6 +191,9 @@
     </div>
     <img width="60" height="60" src="/icons/icon-192.png" alt="">
     <p id="pwa-guide"></p>
+    <p id="pwa-edge" hidden>如果打开的是 Edge 的应用详情，请在「权限」或「其他权限」里找「创建桌面快捷方式」。若有此项，允许后返回 Edge 再添加。也请确认桌面布局未锁定。</p>
+    <p id="pwa-install-result" role="status" hidden></p>
+    <button id="pwa-native" class="primary full" type="button" hidden>打开系统安装窗口</button>
     <p>从新图标打开 Cloud DOT 后再配对。若应用没有沿用浏览器中的配对，请在电脑上确认原连接后再重新配对。</p>
   </dialog>
 
@@ -282,6 +285,10 @@
           <span class="push-switch" aria-hidden="true"></span>
         </button>
         <p id="push-info" role="status" hidden></p>
+        <div class="push-diagnostics" id="push-diagnostics" hidden>
+          <small id="push-version" hidden></small>
+          <button id="push-check" type="button" class="subtle" aria-describedby="push-info" hidden>重新检测</button>
+        </div>
       </div>
     </div>
     <div id="create-panel" hidden>

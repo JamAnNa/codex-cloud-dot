@@ -41,7 +41,7 @@ const ui = mount({
 const scanner = createScanner(ui, value => phone.pair(value));
 const phone = createPhone({
   origin:location.origin, ui, store, socket:url => new WebSocket(url),
-  onPush:state => pwa.sync(state), onUnpair:() => pwa.revoked(),
+  onPush:(state,version) => pwa.sync(state,version), onUnpair:() => pwa.revoked(),
   foreground:() => document.visibilityState === 'visible', online:() => navigator.onLine !== false
 });
 const pwa = setupPwa({phone,ui});

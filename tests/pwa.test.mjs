@@ -141,12 +141,16 @@ test('Android browser menu fallback closes on appinstalled and never reopens ins
   assert.equal(el('pwa-help').open, true);
   win.emit('appinstalled');
   assert.equal(el('pwa-help').open, false);
-  assert.ok(buttons.every(button => button.hidden));
+  assert.ok(buttons.every(button => !button.hidden));
+  assert.match(buttons[0].querySelector('span').textContent, /图标/);
   let attempts = 0;
   const native = fixture({ navigator: { async install() { attempts++; } } });
   assert.equal(attempts, 0);
   await native.buttons[1].onclick();
   assert.equal(attempts, 1);
+  assert.ok(native.buttons.every(button => !button.hidden));
+  native.mode.matches = true;
+  native.mode.emit('change');
   assert.ok(native.buttons.every(button => button.hidden));
 });
 
@@ -183,7 +187,7 @@ test('offline and disconnected states explain how to recover without sending or 
   assert.equal(f.el('pwa-offline').hidden, true);
   blocked(f, /连接电脑/);
   f.pwa.sync({ enabled: false });
-  blocked(f, /更新.*重新连接/);
+  blocked(f, /没有返回通知能力.*退出.*重新连接/);
   f.pwa.sync({ enabled: false, key });
   assert.equal(f.toggle.attrs['aria-disabled'], 'false');
   f.nav.onLine = false;
@@ -324,4 +328,68 @@ test('unsupported windows and ordinary iOS tabs never clear an enabled desktop s
     assert.equal(f.toggle.attrs['aria-checked'], 'true');
     assert.deepEqual(f.log.slice(1), []);
   }
+});
+
+test('Edge Android explains system shortcut permissions without triggering the unrelated app-details path', async () => {
+  let attempts = 0;
+  const f = fixture({ navigator:{userAgent:'Android Mobile EdgA/130.0', install(){ attempts++; }} });
+  await f.buttons[0].onclick();
+  assert.equal(attempts,0);
+  assert.match(f.el('pwa-guide').textContent,/Edge.*添加到手机/);
+  assert.equal(f.el('pwa-edge').hidden,false);
+  assert.equal(f.el('pwa-native').hidden,true);
+  const offer = () => f.win.emit('beforeinstallprompt',{
+    preventDefault(){}, async prompt(){ attempts++; }, userChoice:Promise.resolve({outcome:'accepted'})
+  });
+  offer();
+  assert.equal(f.el('pwa-native').hidden,false);
+  assert.equal(attempts,0);
+  await f.el('pwa-native').onclick();
+  assert.equal(attempts,1);
+  f.win.emit('appinstalled');
+  await f.buttons[1].onclick();
+  assert.equal(f.el('pwa-help').open,true);
+  offer();
+  await f.el('pwa-native').onclick();
+  assert.equal(attempts,2);
+});
+
+test('interrupted installation gives a visible recovery action and does not suppress later prompts', async () => {
+  const f=fixture({navigator:{async install(){throw new DOMException('cancel','AbortError');}}});
+  await f.buttons[0].onclick();
+  assert.equal(f.el('pwa-help').open,true);
+  assert.match(f.el('pwa-install-result').textContent,/中止.*重试/);
+  assert.equal(f.el('pwa-native').hidden,false);
+});
+
+test('missing push offer never asserts an upgrade is needed; recheck can restore permission controls', async () => {
+  const f = fixture({navigator:{userAgent:'Android Mobile EdgA/140.0'}});
+  await settle();
+  let checks=0;
+  f.phone.checkPush=async()=>{ checks++; f.pwa.sync({enabled:false,key},'1.12.24');return true; };
+  f.pwa.sync({});
+  blocked(f,/没有返回通知能力.*完全退出/);
+  assert.doesNotMatch(f.info.textContent,/请将.*更新/);
+  assert.equal(f.el('push-check').hidden,false);
+  assert.match(f.el('push-version').textContent,/未报告版本/);
+  await f.el('push-check').onclick();
+  assert.equal(checks,1);
+  assert.equal(f.toggle.attrs['aria-disabled'],'false');
+  assert.match(f.el('push-version').textContent,/1\.12\.24/);
+  assert.equal(f.el('push-check').hidden,true);
+  assert.ok(!f.log.includes('permission'));
+  await f.toggle.onclick();
+  assert.equal(f.toggle.attrs['aria-checked'],'true');
+});
+
+test('storage error, missing runtime key and blocked site permission are distinct',async()=>{
+  const f=fixture({navigator:{userAgent:'Android EdgA/140.0'}});
+  await settle();
+  f.pwa.sync({error:true},'1.12.24');
+  blocked(f,/无法读取通知设置/);
+  f.pwa.sync({},'1.12.24');
+  blocked(f,/通知服务未就绪/);
+  f.win.Notification.permission='denied';
+  f.pwa.sync({key,enabled:false},'1.12.24');
+  blocked(f,/Edge.*网站设置/);
 });

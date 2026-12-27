@@ -773,3 +773,9 @@ dialog::backdrop { background: #0006; }
 @media (display-mode: standalone) {
   .app-install { display: none; }
 }
+
+#pwa-help #pwa-edge { margin-bottom: 12px; }
+#pwa-install-result { color: var(--ink); font-size: .86rem; }
+.push-diagnostics { display: flex; gap: 8px; justify-content: space-between; align-items: center; }
+#push-version { font-size: .76rem; color: var(--muted); }
+#push-check { color: var(--link); font-size: .82rem; min-height: 42px; }
