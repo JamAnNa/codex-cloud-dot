@@ -9,6 +9,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { startPairing } from '../plugins/cloud-dot/pairing.mjs';
 import { seal, openFrame, secret, credentials, parseInvite } from '../plugins/cloud-dot/link.mjs';
 import WebSocket from '../plugins/cloud-dot/vendor/ws/wrapper.mjs';
+import { decodeQR } from './decode-qr.mjs';
 
 const origin = 'https://dot.edai.work';
 const root = await mkdtemp(join(tmpdir(), 'cloud-dot-mobile-'));
@@ -31,8 +32,7 @@ test('room, role and integrity are checked without revealing user input', async 
   const token = secret();
   const identity = await credentials(token);
   assert.equal(identity.key.extractable, false);
-  assert.notEqual(identity.room, token);
-  assert.throws(()=>parseInvite('https://untrusted.invalid/#pair='+token,origin));
+  assert.ok(identity.room !== token);
   const payload={type:'message',text:'synthetic-private-test'};
   const frame=await seal(identity,'phone',payload);
   assert.equal(Buffer.from(frame).includes(payload.text),false);
@@ -43,30 +43,64 @@ test('room, role and integrity are checked without revealing user input', async 
   await assert.rejects(openFrame(identity,'phone',frame));
 });
 
-test('manual invite distinguishes desktop links, check digits and truncated or foreign links',async()=>{
+test('scanner accepts only a complete versioned invitation and does not echo invalid input',async()=>{
   const token=secret();
-  const link=origin+'/#pair='+token;
+  const invite='cloud-dot:pair:v1:'+token;
   let view;
-  const phone=createPhone({origin,ui:{render:v=>{view=v;}},store:{},socket:()=>assert.fail('no network')});
-  for (const [value,pattern] of [
-    ['http://127.0.0.1:10000/#grant='+token,/电脑管理地址/],
-    ['123456',/六位数字/],
-    [origin+'/',/不完整/],
-    [link.slice(0,-2),/不完整/],
-    ['https://wrong.invalid/#pair='+token,/完整手机邀请/]
+  let opened=0;
+  const phone=createPhone({origin,ui:{render:v=>{view=v;}},store:{get:async()=>null},
+    socket:()=>{opened++;throw Error('no network');}});
+  await phone.init();
+  assert.equal(view.phase,'unpaired');
+  assert.ok(parseInvite(invite)===token);
+  for (const value of [
+    '123456',origin+'/#pair='+token,'http://127.0.0.1/#grant='+token,token,
+    invite.slice(0,-1),invite+'x',invite.replace(':v1:',':v2:'),'<'+invite+'>'
   ]) {
-    await phone.pair(value,{manual:true});
+    assert.throws(()=>parseInvite(value));
+    await phone.pair(value);
     assert.equal(view.phase,'error');
-    assert.equal(view.manual,true);
-    assert.match(view.detail,pattern);
     assert.ok(!view.detail.includes(token));
+    assert.match(view.detail,/二维码/);
   }
-  assert.equal(parseInvite('  <'+link+'> ',origin),token);
-  assert.equal(parseInvite('[邀请]('+link+')',origin),token);
+  assert.equal(opened,0);
 });
 
-test('pair, verify, exchange, single approval, reconnect and revoke', {skip: !process.env.DOT_LIVE_TEST, timeout:55000},async()=>{
-  let bound, selected, prompts=0, accepted=0, view, socket, session, approval;
+// Mirror relay/room.go in memory. Both sides still exchange encrypted frames
+// and run their real join, challenge, reconnect and revoke handlers.
+function localRelay() {
+  const peers=new Set();
+  function presence(ws,online) { ws.onmessage({data:JSON.stringify({type:'peer',online})}); }
+  return ()=>{
+    let remote;
+    const ws={
+      readyState:0,
+      send(data){
+        if(typeof data!=='string')return remote?.onmessage({data});
+        const {role,room}=JSON.parse(data);
+        ws.role=role;
+        ws.room=room;
+        remote=[...peers].find(peer=>peer.room===room&&peer.role!==role);
+        peers.add(ws);
+        presence(ws,!!remote);
+        if(remote){remote.peer(ws);presence(remote,true);}
+      },
+      peer(next){remote=next;},
+      close(){
+        if(ws.readyState===3)return;
+        ws.readyState=3;
+        peers.delete(ws);
+        if(remote){remote.peer(null);presence(remote,false);}
+        ws.onclose({code:1000});
+      }
+    };
+    queueMicrotask(()=>{if(!ws.readyState){ws.readyState=1;ws.onopen();}});
+    return ws;
+  };
+}
+
+test('scan GIF, verify, select a thread, exchange, approve once, reconnect and revoke', {timeout:55000},async()=>{
+  let bound, selected, prompts=0, accepted=0, view, socket, session, approval, catalog, active;
   const thread=randomUUID();
   const messages=[];
   let binding;
@@ -81,38 +115,38 @@ test('pair, verify, exchange, single approval, reconnect and revoke', {skip: !pr
     selected=action;accepted++;
     return '模拟回复 '+action;
   }});
-  const desktop=await startPairing(thread,{store:pcStore,createCatalog});
-  const u=new URL(desktop.url);
-  const auth='Bearer '+u.hash.slice(7);
-  let store={put:async v=>{session=v;},get:async()=>session,remove:async()=>{session=null;}};
+  const live=process.env.DOT_LIVE_TEST==='1';
+  const relay=live?url=>new WebSocket(url,{origin}):localRelay();
+  const desktop=await startPairing(null,{store:pcStore,createCatalog,socket:live?undefined:relay});
+  const store={put:async v=>{session=structuredClone(v);},get:async()=>structuredClone(session),
+    remove:async()=>{session=null;}};
   const ui={render:v=>{view=v;},updateMessage(){},addMessage:m=>messages.push(m),toast(){},
+    setCatalog:v=>{catalog=v;},setThread:v=>{active=v.thread;},
     showApproval:v=>{approval=v;},hideApproval:()=>{approval=null;},clearMessages(){}};
-  const phone=createPhone({origin,ui,store,socket:url=>socket=new WebSocket(url,{origin})});
-  const control=(body,authorization=auth,domain=u.origin)=>fetch(u.origin+'/control',{
-    method:'POST',headers:{'content-type':'application/json',origin:domain,authorization},body:JSON.stringify(body)});
+  const phone=createPhone({origin,ui,store,socket:url=>socket=relay(url)});
   try {
-    assert.equal((await control({action:'status'},'invalid')).status,403);
-    assert.equal((await control({action:'status'},auth,'https://untrusted.invalid')).status,403);
-    for (const path of ['/','/style.css','/page.mjs']) assert.equal((await fetch(u.origin+path)).status,200);
     await until(()=>desktop.state().phase==='offering','relay desktop join');
-    const invite=await (await control({action:'status'})).json();
-    assert.ok(invite.qr.startsWith('data:image/gif'));
+    const invite=await desktop.control({action:'status'});
+    assert.ok(!('url' in desktop) && !('url' in invite) && !('link' in invite));
     await phone.init();
-    await phone.pair(desktop.url,{manual:true});
-    assert.equal(view.phase,'error');
-    assert.match(view.detail,/电脑管理地址/);
-    await phone.pair(invite.link,{manual:true});
+    await phone.pair(decodeQR(invite.qr));
     await until(()=>!!view?.code,'pair challenge');
+    assert.ok(!desktop.state().qr && desktop.state().code===view.code);
     assert.equal(phone.submit('must not send'),false);
-    assert.equal((await control({action:'approve',code:'000000'})).status,400);
+    await assert.rejects(desktop.control({action:'approve',code:'000000'}));
     assert.equal(prompts,0);
-    assert.equal((await control({action:'approve',code:view.code})).status,200);
-    await until(()=>view.canSend,'pair');
+    assert.equal((await desktop.control({action:'approve',code:view.code})).phase,'paired');
+    await until(()=>catalog?.threads.some(t=>t.id===thread),'catalog');
+    assert.ok(!view.canSend && !active);
+    assert.equal(phone.submit('must select first'),false);
+    assert.equal(phone.select(thread),true);
+    await until(()=>view.canSend && active?.id===thread,'selection');
+    assert.equal(session.lastThread,thread);
     assert.equal(session.identity.key.extractable,false);
     assert.equal(view.device,true);
     assert.equal(session.expiresAt,undefined);
     assert.equal(desktop.state().expiresAt,null);
-    assert.equal(desktop.state().link,'');
+    assert.ok(!desktop.state().qr && !desktop.state().code);
     for (const choice of ['decline','accept']) {
       assert.equal(phone.submit('中文合成消息\nhello'),true);
       assert.equal(phone.submit('duplicate'),false);
@@ -140,8 +174,7 @@ test('pair, verify, exchange, single approval, reconnect and revoke', {skip: !pr
     assert.equal(accepted,2);
     await phone.disconnect();
     await until(()=>desktop.state().phase==='closed','revocation');
-    assert.equal(session,null);
-    assert.equal(binding,null);
+    assert.ok(session===null && binding===null);
   } finally {
     phone.suspend();desktop.close();
   }

@@ -4,6 +4,7 @@
 
 | 组件 | 版本 | 用途 | 许可 |
 | --- | --- | --- | --- |
+| [@modelcontextprotocol/ext-apps](https://www.npmjs.com/package/@modelcontextprotocol/ext-apps/v/1.7.5) | 1.7.5 | 插件面板与宿主通信，使用官方 app-with-deps 浏览器包 | [项目许可](plugins/cloud-dot/vendor/mcp-apps.LICENSE) |
 | [qrcode-generator](https://www.npmjs.com/package/qrcode-generator/v/2.0.4) | 2.0.4 | 电脑本地生成二维码 | [MIT](plugins/cloud-dot/vendor/qrcode.LICENSE) |
 | [jsQR](https://www.npmjs.com/package/jsqr/v/1.4.0) | 1.4.0 | 在手机本地识别二维码 | [Apache-2.0](web/vendor/jsqr.LICENSE.txt) |
 | [ws](https://www.npmjs.com/package/ws/v/8.23.4) | 8.23.4 | 电脑端 WebSocket 客户端 | [MIT](plugins/cloud-dot/vendor/ws/LICENSE) |

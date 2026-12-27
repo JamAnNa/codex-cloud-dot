@@ -10,26 +10,32 @@ async function nativeReader() {
   }
 }
 
-async function localReader() {
+async function localReader(photo = false) {
   // The vendored UMD build defines self.jsQR. Frames never leave this page.
-  await import('/vendor/jsQR.js')
+  await import('./vendor/jsQR.js')
   const canvas = document.createElement('canvas')
   const context = canvas.getContext('2d', { willReadFrequently: true })
   if (!context || typeof globalThis.jsQR !== 'function') throw new Error('QR unavailable')
-  return video => {
-    const { videoWidth: w, videoHeight: h } = video
-    const crop = Math.min(w, h)
-    const size = Math.min(crop, 960)
-    if (canvas.width !== size || canvas.height !== size) canvas.width = canvas.height = size
-    context.drawImage(video, (w - crop) / 2, (h - crop) / 2, crop, crop, 0, 0, size, size)
-    const frame = context.getImageData(0, 0, size, size)
-    return globalThis.jsQR(frame.data, size, size, { inversionAttempts: 'dontInvert' })?.data
+  return source => {
+    // The viewfinder is square. Keep the entire photo so off-centre codes survive.
+    const w = photo ? source.width : source.videoWidth
+    const h = photo ? source.height : source.videoHeight
+    const sw = photo ? w : Math.min(w, h)
+    const sh = photo ? h : sw
+    const scale = Math.min(1, (photo ? 1920 : 960) / Math.max(sw, sh))
+    const width = Math.max(1, Math.round(sw * scale))
+    const height = Math.max(1, Math.round(sh * scale))
+    if (canvas.width !== width) canvas.width = width
+    if (canvas.height !== height) canvas.height = height
+    context.drawImage(source, (w - sw) / 2, (h - sh) / 2, sw, sh, 0, 0, width, height)
+    const frame = context.getImageData(0, 0, width, height)
+    return globalThis.jsQR(frame.data, width, height, { inversionAttempts: 'dontInvert' })?.data
   }
 }
 
-const alternative = '请用手机系统相机扫码，或输入配对链接。'
+const alternative = '也可点「从相册选择二维码」，选取电脑上的配对码图片。'
 
-export function createScanner(ui, onLink) {
+export function createScanner(ui, onCode) {
   let current
 
   function stop() {
@@ -49,10 +55,44 @@ export function createScanner(ui, onLink) {
     if (document.hidden) stop()
   }
 
+  async function submit(value) {
+    stop()
+    try {
+      await onCode(value)
+    } catch {
+      ui.scanProblem('无法使用此二维码，请重新扫描电脑上的配对码。')
+    }
+  }
+
+  async function scanImage(file) {
+    stop()
+    const session = current = {}
+    let bitmap, value
+    try {
+      bitmap = await createImageBitmap(file)
+      const read = await localReader(true)
+      if (session !== current) return
+      value = read(bitmap)
+    } catch {
+      if (session !== current) return
+      stop()
+      ui.scanProblem('无法读取图片，请选择清晰的 PNG 或 JPEG 图片，或直接扫描电脑上的二维码。')
+      return
+    } finally {
+      bitmap?.close()
+    }
+    if (!value) {
+      stop()
+      ui.scanProblem('图片中未识别到二维码，请选取包含完整配对码的清晰图片。')
+      return
+    }
+    await submit(value)
+  }
+
   async function start() {
-    if (current) return
+    stop()
     if (!navigator.mediaDevices?.getUserMedia) {
-      ui.toast('此浏览器无法打开相机。' + alternative)
+      ui.scanProblem('此浏览器无法打开相机。' + alternative)
       return
     }
     const session = current = {}
@@ -62,7 +102,7 @@ export function createScanner(ui, onLink) {
     function fail(message) {
       if (session !== current) return
       stop()
-      ui.toast(message + alternative)
+      ui.scanProblem(message + alternative)
     }
 
     let video, read, usingNative
@@ -105,16 +145,8 @@ export function createScanner(ui, onLink) {
         }
       }
       if (session !== current) return
-      if (value) {
-        stop()
-        try {
-          await onLink(value)
-        } catch {
-          ui.toast('无法使用此二维码，请重新扫描电脑上的配对码。')
-        }
-      } else {
-        session.timer = setTimeout(scanFrame, 160)
-      }
+      if (value) await submit(value)
+      else session.timer = setTimeout(scanFrame, 160)
     }
 
     try {
@@ -127,5 +159,5 @@ export function createScanner(ui, onLink) {
     await scanFrame()
   }
 
-  return { start, stop }
+  return { start, stop, scanImage }
 }

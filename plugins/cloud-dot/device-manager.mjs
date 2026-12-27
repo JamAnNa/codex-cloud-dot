@@ -18,9 +18,9 @@ export function deviceManager(host, store = deviceStore(localOptions.env.CODEX_H
     return job;
   }
 
-  async function open(thread, restored) {
+  async function open(restored) {
     let pair;
-    pair = await startPairing(thread, {
+    pair = await startPairing(null, {
       store, restored, createCatalog, ensureHost: () => host.ensure(),
       onClose() { if (pair === active) active = undefined; }
     });
@@ -33,7 +33,7 @@ export function deviceManager(host, store = deviceStore(localOptions.env.CODEX_H
     if (active?.bindingId && !await store.isCurrent(active.bindingId)) active.invalidate();
     if (!active && !closed) {
       const record = await store.load();
-      if (record && !closed) await open(record.initialThread, record);
+      if (record && !closed) await open(record);
     }
     return active;
   }
@@ -49,13 +49,17 @@ export function deviceManager(host, store = deviceStore(localOptions.env.CODEX_H
   return {
     restore: () => serial(restore),
     status: () => serial(async () => { await restore(); return status(); }),
-    pair: thread => serial(async () => {
+    openPanel: () => serial(async () => {
       if (await host.ensure() !== 'ready') throw Error('host_unavailable');
-      const device = await restore() || await open(thread);
-      const localPage = await device.openPage();
-      const expires = device.state().expiresAt;
-      return { localPage, scope: 'device', mobilePairing: status(),
-        expiresAt: expires ? new Date(expires).toISOString() : null };
+      const pair = await restore() || await open();
+      // A panel can only confirm or revoke the binding it actually displayed.
+      return {
+        state: pair.state(),
+        control: (action, code) => serial(async () => {
+          if (active !== pair) return { phase: 'closed' };
+          return pair.control({ action, code });
+        })
+      };
     }),
     unpair: () => serial(async () => {
       if (active) await active.revoke();

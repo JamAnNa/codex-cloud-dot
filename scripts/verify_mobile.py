@@ -15,18 +15,19 @@ const {startPairing}=await import(process.env.DOT_PAIRING);
 const {createCatalog}=await import(process.env.DOT_CLIENT);
 const {deviceStore}=await import(process.env.DOT_STORE);
 const {createPhone}=await import(process.env.DOT_PHONE);
+const {decodeQR}=await import(process.env.DOT_QR);
 const {default:WS}=await import(process.env.DOT_WS);
 const origin='https://dot.edai.work';
 const thread=process.env.DOT_THREAD;
 const store=deviceStore(process.env.CODEX_HOME);
-const pc=await startPairing(thread,{createCatalog,store});
-let view, notice, approval, answer;
+const pc=await startPairing(null,{createCatalog,store});
+let view, catalog, selected, approval, answer;
 const app=createPhone({origin,
   store:{get:async()=>null,put:async()=>{},remove:async()=>{}},
   socket:url=>new WS(url,{origin}),ui:{
     render:data=>view=data, clearMessages(){},toast(){},
     addMessage(m){if(m.side==='computer')answer=m.text;},
-    updateMessage(id,value){notice=value;},
+    updateMessage(){}, setCatalog(data){catalog=data;}, setThread(data){selected=data.thread;},
     showApproval(data){approval=data;},hideApproval(){approval=null;}
   }
 });
@@ -37,22 +38,18 @@ async function until(fn,label){
     await wait(50);
   }
 }
-const address=new URL(pc.url);
-async function post(action,code){
-  const result=await fetch(address.origin+'/control',{method:'POST',headers:{
-    authorization:'Bearer '+address.hash.slice(7),origin:address.origin,
-    'content-type':'application/json'},body:JSON.stringify({action,code})});
-  if(!result.ok)throw Error('fixture control');
-  return result.json();
-}
 try{
   await until(()=>pc.state().phase==='offering','relay offline');
-  const offer=await post('status');
-  await app.init(offer.link);
+  const offer=await pc.control({action:'status'});
+  if('link' in offer || 'url' in offer || 'url' in pc)throw Error('Unexpected pairing link');
+  await app.init();
+  await app.pair(decodeQR(offer.qr));
   await until(()=>view?.code,'offer timeout');
-  if(view.code!==(await post('status')).code)throw Error('codes did not match');
-  await post('approve',view.code);
-  await until(()=>view?.canSend,'pair timeout');
+  if(view.code!==pc.state().code)throw Error('codes did not match');
+  await pc.control({action:'approve',code:view.code});
+  await until(()=>catalog?.threads.some(row=>row.id===thread),'missing fixture thread');
+  if(view.canSend || selected || !app.select(thread))throw Error('selection failed');
+  await until(()=>view?.canSend && selected?.id===thread,'selection timeout');
   if(!app.submit('测试消息：仅验证审批'))throw Error('send failed');
   await until(()=>approval || view.canSend,'no mobile approval');
   if(approval?.kind!=='command'||!approval.command.includes('Get-Location')||
@@ -73,6 +70,7 @@ def main():
         copyfile(ROOT / "web/phone.mjs", phone)
         copyfile(PLUGIN / "link.mjs", phone.with_name("link.mjs"))
         env = dict(options["env"], DOT_THREAD=thread, DOT_PHONE=phone.as_uri(),
+                   DOT_QR=(ROOT / "tests/decode-qr.mjs").as_uri(),
                    DOT_CLIENT=(PLUGIN / "catalog.mjs").as_uri(),
                    DOT_STORE=(PLUGIN / "device-store.mjs").as_uri(),
                    DOT_PAIRING=(PLUGIN / "pairing.mjs").as_uri(),

@@ -26,8 +26,8 @@
   <main id="welcome">
     <img class="art" src="/devices.svg" width="380" height="206" alt="">
     <section id="start" aria-labelledby="start-title">
-      <h1 id="start-title">连接电脑上的 Codex</h1>
-      <p class="intro">配对后，用手机查看项目和历史对话，随时给电脑上的 Codex 发任务。</p>
+      <h1 id="start-title">与电脑上的 Codex 配对</h1>
+      <p class="intro">在电脑上打开 Codex 插件 → Cloud DOT → 配对。<br>用本页扫描二维码，再到电脑上核对六位码并确认。</p>
       <p id="problem" class="notice" role="alert" hidden></p>
       <button type="button" id="scan" class="primary full">
         <svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true">
@@ -35,26 +35,16 @@
         </svg>
         扫描二维码
       </button>
-      <p class="hint">也可以用手机系统相机扫描电脑上的配对码。</p>
-      <details id="manual">
-        <summary>
-          <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="m10 14 4-4m-3-3 3-3a4.3 4.3 0 0 1 6 6l-3 3M7 11l-3 3a4.3 4.3 0 0 0 6 6l3-3"/>
-          </svg>
-          输入手机邀请链接
-        </summary>
-        <form id="link-form" autocomplete="off">
-          <label for="link">在电脑配对页点「复制手机邀请链接」，粘贴到这里。邀请 3 分钟内有效。</label>
-          <div class="link-row">
-            <input id="link" type="text" dir="ltr" autocomplete="off" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="https://dot.edai.work/#pair=…" aria-describedby="link-error">
-            <span class="action">
-              <button id="pair" type="submit" aria-disabled="true" aria-describedby="pair-reason">配对</button>
-              <span id="pair-reason" role="tooltip">请先粘贴手机邀请链接。</span>
-            </span>
-          </div>
-          <p id="link-error" role="alert" hidden></p>
-        </form>
-      </details>
+      <button type="button" id="album" class="outline full" aria-describedby="album-hint">
+        <svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="3" width="18" height="18" rx="3"/>
+          <circle cx="9" cy="9" r="2"/>
+          <path d="m3 17 4-4 4 4 6-6 4 4"/>
+        </svg>
+        从相册选择二维码
+      </button>
+      <input id="qr-image" type="file" accept="image/*" hidden>
+      <p class="hint" id="album-hint">二维码 3 分钟内有效。图片仅在本机识别，不会上传。</p>
       <details>
         <summary>
           <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true">
@@ -64,7 +54,7 @@
           如何在电脑上开启配对？
         </summary>
         <ol>
-          <li>在电脑的 Codex 中安装并启用 Cloud DOT 插件。请使用 1.12.5 或更新版本，并保持电脑在线。
+          <li>在电脑的 Codex 中安装并启用 Cloud DOT 插件。请使用 1.12.7 或更新版本，并保持电脑在线。
             <details class="install">
               <summary>查看安装命令</summary>
               <p>在电脑终端依次运行以下两行命令。</p>
@@ -73,18 +63,18 @@ codex plugin add cloud-dot@jamanna-cloud-dot</code></pre>
               <button id="copy-commands" class="outline" type="button">复制两条安装命令</button>
             </details>
           </li>
-          <li>打开要在手机上首先查看的对话，发送「开启 Cloud DOT 配对」。</li>
-          <li>在电脑上打开 Codex 返回的本机管理地址。在页面中扫码或点「复制手机邀请链接」，用手机在 3 分钟内打开邀请。</li>
-          <li>核对两端数字和电脑上显示的授权范围。确认后，手机就能访问该用户的全部对话。设备配对持续有效，直到主动解除。</li>
+          <li>打开 Codex 的「插件」，进入 Cloud DOT 详情页，点「配对」。</li>
+          <li>在手机上用本页扫描电脑上的二维码。若已过期，请在电脑上重新生成后再扫。</li>
+          <li>核对两端的六位码和电脑上的授权范围，确认一致后在电脑上批准。配对后，这台手机可访问该用户的全部项目和对话，直到主动解除配对。</li>
         </ol>
       </details>
       <noscript>请启用 JavaScript 后重新打开此页，才能配对和发送消息。</noscript>
     </section>
     <section id="pairing" aria-labelledby="pairing-title" hidden>
-      <h1 id="pairing-title">请在电脑上确认</h1>
+      <h1 id="pairing-title" tabindex="-1">请在电脑上确认</h1>
       <p id="pairing-detail" role="status"></p>
-      <p id="code" hidden></p>
-      <p class="intro" id="pairing-guide" hidden>两端数字一致时，在电脑上批准。数字不一致请取消配对。</p>
+      <p id="code" role="status" hidden></p>
+      <p class="intro" id="pairing-guide" hidden>六位码一致时，在电脑上确认。配对后可访问该用户的全部项目和对话，直到主动解除配对。数字不一致请取消配对。</p>
       <button id="cancel-pairing" type="button" class="outline full">取消配对</button>
     </section>
   </main>

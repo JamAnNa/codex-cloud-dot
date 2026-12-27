@@ -9,10 +9,10 @@ const failure = (code = 'device_store_unavailable') => Object.assign(Error(code)
 
 function recordOf(value) {
   const { bindingId, secret, identity, initialThread } = value ?? {};
-  if (!validId(bindingId) || !validId(initialThread) || typeof identity !== 'string' ||
+  if (!validId(bindingId) || (initialThread != null && !validId(initialThread)) || typeof identity !== 'string' ||
       !identity.trim() || typeof secret !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(secret) ||
       Buffer.from(secret, 'base64url').toString('base64url') !== secret) throw failure();
-  return { bindingId, secret, identity, initialThread };
+  return { bindingId, secret, identity, initialThread: initialThread ?? null };
 }
 
 // Binary pipes only. The first byte selects the operation, the rest is data.

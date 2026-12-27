@@ -1,4 +1,4 @@
-# Cloud DOT 1.12.5 验证记录
+# Cloud DOT 1.12.7 验证记录
 
 测试环境为 Windows、Codex CLI `0.180.0-alpha.5.1`、Node.js 26、Python 3.13 和 PowerShell 7.6。以下为本机实测结果，未连接日常使用的对话或真实模型账户。
 
@@ -14,6 +14,8 @@
 | 竞争及异常 | 并发操作合并，启动失败后可再次尝试。CLI 缺失、状态不明或退出时不重复启动 | `tests/host.test.mjs` |
 | 恢复与追加 | 客户端重启后恢复原对话，流式输出期间追加的指令只保存一次，完成后的回复可再次读回 | `scripts/verify_threads.py` |
 | 同步与唤醒 | 两个客户端订阅同一对话，空闲 65 秒后同时提交同一个自检请求。只有一条匹配自检码的输入和一个新轮次，两端收到同一条回复。随后重放请求返回原回执 | `scripts/verify_sync.py --idle-seconds 65` |
+| 插件页配对 | 读取设置按钮和内置资源。无对话时先扫码并授权，再创建测试项目 | `tests/connector.test.mjs` 和 `scripts/verify_device.py` |
+| 扫码入口 | 识别二维码图片、处理相机权限拒绝、清理旧地址并验证首次连接的对话列表 | `tests/scan-entry.test.mjs` |
 | 设备配对 | 本机批准后更换会话密钥，配对前禁止发消息。连接中断后重新核对待处理审批，解绑后连接关闭 | `tests/pairing.test.mjs` |
 | 跨项目 | 在两个临时项目中切换、查看历史，在第二个项目新建对话并得到回复 | `scripts/verify_device.py` |
 | 长期配对 | 退出测试连接器和手机实例，模拟手机时间前移 400 天后重新启动，自动打开上次对话，从另一条对话解除授权 | `scripts/verify_device.py` |

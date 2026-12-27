@@ -6,7 +6,7 @@ const phases = {
 export function mount(handlers) {
   const el = id => document.getElementById(id)
   const draft = el('draft')
-  const link = el('link')
+  const imageInput = el('qr-image')
   const scanner = el('scanner')
   const camera = el('camera')
   const confirm = el('confirm')
@@ -20,6 +20,7 @@ export function mount(handlers) {
   const drafts = new Map()
   let catalog = { threads: [], projects: [] }
   let selection = { thread: null }
+  let offerList = true
   let rows = []
   let searchTimer
   let editingSearch = false
@@ -34,7 +35,6 @@ export function mount(handlers) {
   }
 
   function refresh() {
-    reason('pair', link.value.trim() ? '' : '请先粘贴手机邀请链接。')
     let blocked = ''
     if (!view.canSend) {
       blocked = view.phase === 'connecting' ? '正在连接电脑，请等连接成功后再发送。'
@@ -63,20 +63,15 @@ export function mount(handlers) {
     el('pairing-detail').textContent = pairing ? (detail || '') : ''
     el('pairing-title').textContent = code ? '请在电脑上确认' : '正在连接电脑'
     el('pairing-guide').hidden = !pairing || !code
-    const manualError = next.manual && !inChat && phase === 'error' && detail
-    showLinkError(manualError || '')
-    el('problem').hidden = !detail || pairing || inChat || !!manualError
-    el('problem').textContent = el('problem').hidden ? '' : detail
+    scanProblem(pairing || inChat ? '' : detail)
     el('retry').hidden = !retry
     el('connection').hidden = !inChat || (phase === 'online' && (!detail || next.canSend))
     el('chat-detail').textContent = !inChat ? '' : detail ||
       (retry ? '请检查网络，保持电脑唤醒并打开 Codex。' : '正在连接电脑…')
     if (!inChat && confirm.open) confirm.close()
-    if (pairing || inChat) {
-      el('manual').open = false
-      link.value = ''
-      hideScanner()
-    }
+    if (pairing || inChat) handlers.onCancelScan()
+    if (pairing && view.phase !== 'pairing') el('pairing-title').focus()
+    if (!pairing && !inChat && (view.phase === 'pairing' || view.paired)) el('scan').focus()
     const wasDevice = isDevice()
     const wasPaired = view.paired
     view = { ...next }
@@ -92,6 +87,7 @@ export function mount(handlers) {
     if (isDevice()) {
       refreshNavigation()
       refreshThread()
+      offerInitialList()
     }
     if (!inChat) hideApproval()
     if (review) {
@@ -164,6 +160,7 @@ export function mount(handlers) {
     drafts.clear()
     catalog = { threads: [], projects: [] }
     selection = { thread: null }
+    offerList = true
     rows = []
     editingSearch = false
     search.value = ''
@@ -198,12 +195,18 @@ export function mount(handlers) {
     return catalog.projects.find(item => String(item.id) === project.value)
   }
 
+  function projectHint() {
+    if (catalog.loading !== false || catalog.error || catalog.query || catalog.more ||
+        catalog.projects.length || catalog.threads.length) return ''
+    return '发起任务需要一个项目。请先在电脑的 Codex 中打开项目并新建对话，再回到对话列表点「搜索」刷新。'
+  }
+
   function refreshNavigation() {
     const blocked = navigationReason()
     const offline = offlineReason()
     const pick = chosenProject()
     const createReason = blocked || (pick ? '' : catalog.projects.length ? '请先选择一个已有项目。'
-      : catalog.loading ? '正在读取项目，请稍候。' : '还没有可选项目。请返回列表，清除搜索或加载更多对话。')
+      : catalog.loading ? '正在读取项目，请稍候。' : projectHint() || '还没有可选项目。请返回列表，清除搜索或加载更多对话。')
     reason('new-thread', blocked)
     reason('drawer-new', blocked)
     reason('create', createReason)
@@ -237,7 +240,7 @@ export function mount(handlers) {
     el('empty-title').textContent = thread ? '给 Codex 发消息' : '选择一个对话'
     el('empty-detail').textContent = thread
       ? '消息会发到上方选定的项目和对话。'
-      : '点上方的「选择对话」查看项目，或在已有项目中新建对话。'
+      : projectHint() || '点上方的「选择对话」查看项目，或在已有项目中新建对话。'
   }
 
   function setThread(next) {
@@ -249,6 +252,7 @@ export function mount(handlers) {
       drafts.delete(next.thread?.id)
     }
     selection = next
+    if (selection.thread) offerList = false
     refreshThread()
     refreshNavigation()
     refresh()
@@ -315,7 +319,8 @@ export function mount(handlers) {
       list.append(section)
     }
     const empty = catalog.more ? '当前列表中没有这个项目的对话，请继续加载。'
-      : catalog.query || filter.value ? '没有匹配的对话，请更换关键词或项目。' : '还没有对话，可以选择已有项目新建。'
+      : catalog.query || filter.value ? '没有匹配的对话，请更换关键词或项目。'
+      : projectHint() || '还没有对话，可以选择已有项目新建。'
     const status = catalog.error || (catalog.loading ? '正在加载对话…' : rows.length ? '' : empty)
     el('catalog-status').hidden = !status
     el('catalog-status').textContent = status
@@ -335,10 +340,20 @@ export function mount(handlers) {
     fillProjects(filter, '全部项目')
     fillProjects(project, '请选择项目')
     renderList()
+    if (!selection.thread) refreshThread()
+    offerInitialList()
+  }
+
+  function offerInitialList() {
+    if (!offerList || !isDevice() || navigationReason() || selection.thread || selection.loading ||
+        catalog.loading !== false || catalog.error || suspended || review || approval.open ||
+        confirm.open || drawer.open) return
+    openDrawer(false)
   }
 
   function openDrawer(create) {
     if (!isDevice() || (create && navigationReason())) return
+    offerList = false
     el('browse').hidden = create
     el('create-panel').hidden = !create
     el('drawer-title').textContent = create ? '新建对话' : '项目与对话'
@@ -410,9 +425,9 @@ export function mount(handlers) {
     }
   }
 
-  function cancelScan() {
-    hideScanner()
-    handlers.onCancelScan()
+  function scanProblem(message) {
+    el('problem').hidden = !message
+    el('problem').textContent = message || ''
   }
 
   function reviewBlock() {
@@ -498,7 +513,18 @@ export function mount(handlers) {
   })
   globalThis.addEventListener?.('pageshow', () => { suspended = false })
 
-  el('scan').onclick = () => handlers.onScan()
+  el('scan').onclick = () => {
+    scanProblem('')
+    return handlers.onScan()
+  }
+  el('album').onclick = () => imageInput.click()
+  imageInput.onchange = () => {
+    const file = imageInput.files?.[0]
+    imageInput.value = ''
+    if (!file || view.paired || view.phase === 'pairing') return
+    scanProblem('')
+    return handlers.onImage(file)
+  }
   el('copy-commands').onclick = async () => {
     try {
       await navigator.clipboard.writeText(el('commands').textContent)
@@ -507,8 +533,7 @@ export function mount(handlers) {
       toast('浏览器无法写入剪贴板，请手动选中上方两条命令并复制。')
     }
   }
-  el('cancel-scan').onclick = cancelScan
-  scanner.oncancel = cancelScan
+  el('cancel-scan').onclick = scanner.oncancel = () => handlers.onCancelScan()
   el('cancel-pairing').onclick = () => handlers.onDisconnect()
   el('unbind').onclick = () => confirm.showModal()
   el('keep').onclick = () => confirm.close()
@@ -517,25 +542,7 @@ export function mount(handlers) {
     handlers.onDisconnect()
   }
   el('retry').onclick = () => handlers.onRetry()
-  function showLinkError(message) {
-    el('link-error').hidden = !message
-    el('link-error').textContent = message
-    if (message) link.setAttribute('aria-invalid', 'true')
-    else link.removeAttribute('aria-invalid')
-  }
-  link.oninput = () => {
-    showLinkError('')
-    el('problem').hidden = true
-    el('problem').textContent = ''
-    refresh()
-  }
   draft.oninput = refresh
-  el('link-form').onsubmit = event => {
-    event.preventDefault()
-    const value = link.value.trim()
-    if (!value || view.paired || view.phase === 'pairing') return
-    handlers.onLink(value)
-  }
   el('composer').onsubmit = event => {
     event.preventDefault()
     const text = draft.value
@@ -549,6 +556,6 @@ export function mount(handlers) {
   refresh()
   return {
     render, addMessage, updateMessage, clearMessages, prependMessages, setCatalog, setThread,
-    toast, showScanner, hideScanner, showApproval, hideApproval,
+    toast, showScanner, hideScanner, scanProblem, showApproval, hideApproval,
   }
 }

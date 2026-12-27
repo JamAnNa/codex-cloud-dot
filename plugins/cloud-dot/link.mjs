@@ -9,22 +9,15 @@ function encode(bytes) {
 export function secret() {
   return encode(crypto.getRandomValues(new Uint8Array(32)));
 }
-export function parseInvite(value, origin) {
-  const input = value.trim();
-  if (/^[0-9]{6}$/.test(input)) throw Error('comparison_code');
-  const wrapped = input.match(/^(?:<([^<>]+)>|\[[^\]\r\n]*\]\(([^()]+)\))$/);
-  const text = (wrapped?.[1] || wrapped?.[2] || input).trim();
-  if (/^#grant=/i.test(text)) throw Error('desktop_link');
-  let url;
-  try { url = new URL(text); } catch { throw Error('invalid_link'); }
-  if (['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || /^#grant=/i.test(url.hash)) {
-    throw Error('desktop_link');
-  }
-  if (url.origin !== origin || url.username || url.password || url.pathname !== '/' || url.search) {
-    throw Error('invalid_link');
-  }
-  const key = url.hash.slice(6);
-  if (!url.hash.startsWith('#pair=') || !keyPattern.test(key)) throw Error('incomplete_link');
+const qrPrefix = 'cloud-dot:pair:v1:';
+export function qrPayload(key) {
+  if (!keyPattern.test(key)) throw Error('invalid_key');
+  return qrPrefix + key;
+}
+export function parseInvite(value) {
+  if (typeof value !== 'string' || !value.startsWith(qrPrefix)) throw Error('invalid_qr');
+  const key = value.slice(qrPrefix.length);
+  if (!keyPattern.test(key)) throw Error('invalid_qr');
   return key;
 }
 export async function credentials(value) {

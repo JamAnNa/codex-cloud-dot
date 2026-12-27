@@ -1,74 +1,30 @@
-import { createServer } from 'node:http';
 import { randomInt, randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import WebSocket from './vendor/ws/wrapper.mjs';
 import qrcode from './vendor/qrcode.mjs';
-import { connect, credentials, secret } from './link.mjs';
+import { connect, credentials, qrPayload, secret } from './link.mjs';
 import { deviceView, problem } from './device-view.mjs';
 import { validId } from './wake.mjs';
 
-const origin = 'https://dot.edai.work';
-const assets = new Map([['/', 'text/html'], ['/style.css', 'text/css'], ['/page.mjs', 'text/javascript']]);
 const inviteLife = 180000;
 const scope = 'device-v1';
 
-function qrImage(link) {
+function qrImage(payload) {
   const qr = qrcode(0, 'M');
-  qr.addData(link);
+  qr.addData(payload);
   qr.make();
   return qr.createDataURL(6, 24);
-}
-
-// QR material stays on loopback. The chat receives only the local page URL.
-async function localPage(control) {
-  const grant = secret();
-  let base;
-  const server = createServer({ maxHeaderSize: 8192, requestTimeout: 5000 }, async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'");
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    const end = (status, text = '') => { res.statusCode = status; res.end(text); };
-    if (!base || req.headers.host !== base.host) return end(403);
-    try {
-      if (req.method === 'GET' && assets.has(req.url)) {
-        const name = req.url === '/' ? '/index.html' : req.url;
-        const data = await readFile(new URL('./desktop' + name, import.meta.url));
-        res.setHeader('Content-Type', assets.get(req.url) + '; charset=utf-8');
-        return end(200, data);
-      }
-      if (req.method !== 'POST' || req.url !== '/control') return end(404);
-      if (req.headers.origin !== base.origin || req.headers.authorization !== 'Bearer ' + grant ||
-          !req.headers['content-type']?.startsWith('application/json')) return end(403);
-      let raw = '';
-      for await (const part of req) {
-        raw += part;
-        if (raw.length > 1024) return end(413);
-      }
-      const state = await control(JSON.parse(raw));
-      res.setHeader('Content-Type', 'application/json');
-      end(200, JSON.stringify(state));
-    } catch { end(400); }
-  });
-  server.maxConnections = 16;
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  base = new URL('http://127.0.0.1:' + server.address().port);
-  return { url: base.href + '#grant=' + grant, stop() { server.close(); server.closeIdleConnections?.(); } };
 }
 
 export async function startPairing(threadId, { store, createCatalog, restored, ensureHost, onClose = () => {},
   socket = url => new WebSocket(url, { perMessageDeflate: false, maxPayload: 65536, handshakeTimeout: 10000 })
 } = {}) {
-  if (!validId(threadId)) throw Error('missing_thread');
+  if (threadId != null && !validId(threadId)) throw Error('invalid_thread');
   const deadline = new AbortController();
   let owner = restored?.identity;
   let catalog = createCatalog({ signal: deadline.signal, expectedIdentity: owner });
   let view = deviceView(catalog, threadId);
   let bindingId = restored?.bindingId;
-  let page, channel, candidate, challenge, client, online = false, timer, pending;
+  let channel, candidate, challenge, client, online = false, timer, pending;
   let monitor, pairedElsewhere = false, approvalInProgress = false, lastSequence = 0;
   const isCurrent = () => store.isCurrent(bindingId);
   async function account() {
@@ -103,15 +59,14 @@ export async function startPairing(threadId, { store, createCatalog, restored, e
   }
   let phase = 'connecting', expiresAt = Date.now() + inviteLife;
   let invitation = restored ? '' : secret();
-  let link = invitation && origin + '/#pair=' + invitation;
-  let qr = link && qrImage(link);
+  let qr = invitation && qrImage(qrPayload(invitation));
   const seen = new Set();
   const approvals = new Map();
   let currentConnection = 0;
   function state() {
     const visible = phase === 'offering';
     return { phase, online, pairedElsewhere, scope, expiresAt, code: candidate?.code ?? '',
-      qr: visible ? qr : '', link: visible ? link : '' };
+      qr: visible ? qr : '' };
   }
 
   function schedule(ms) {
@@ -136,9 +91,7 @@ export async function startPairing(threadId, { store, createCatalog, restored, e
     online = false;
     currentConnection++;
     candidate = null;
-    link = qr = invitation = '';
-    if (reason === 'offline') page?.stop();
-    else setTimeout(() => page?.stop(), 3200).unref();
+    qr = invitation = '';
     onClose();
   }
 
@@ -205,7 +158,7 @@ export async function startPairing(threadId, { store, createCatalog, restored, e
       }
       clearTimeout(timer);
       expiresAt = null;
-      invitation = link = qr = '';
+      invitation = qr = '';
       phase = 'paired';
       attach(pendingPair.identity);
       monitorBinding();
@@ -330,10 +283,6 @@ export async function startPairing(threadId, { store, createCatalog, restored, e
     });
   }
 
-  async function openPage() {
-    if (!page) page = await localPage(control);
-    return page.url;
-  }
   try {
     if (restored) {
       phase = 'paired';
@@ -342,15 +291,13 @@ export async function startPairing(threadId, { store, createCatalog, restored, e
       monitorBinding();
     } else {
       await account();
-      await openPage();
       schedule(inviteLife);
       attach(await credentials(invitation));
     }
   } catch (error) { stop('offline'); throw error; }
   return {
-    get url() { return page?.url; },
     get bindingId() { return bindingId; },
-    state, openPage, revoke,
+    state, control, revoke,
     close() { stop('offline'); },
     invalidate() { stop('revoked'); }
   };

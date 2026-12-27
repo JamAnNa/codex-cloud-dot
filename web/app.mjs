@@ -2,8 +2,11 @@ import { mount } from './ui.mjs';
 import { createScanner } from './scanner.mjs';
 import { createPhone } from './phone.mjs';
 
-let invite = location.hash ? location.href : null;
-if (location.hash) history.replaceState(null, '', '/');
+function clearLegacyFragment() {
+  if (!/^#(?:pair|grant)(?:=|$)/i.test(location.hash)) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  ui.toast('旧版配对方式已停用，请在电脑的新版 Cloud DOT 插件中点「配对」，用本页扫描二维码。');
+}
 
 // Store only the non-extractable device key, relay room, scope and last selected thread ID, never a transcript.
 function database(op, value) {
@@ -24,7 +27,7 @@ function database(op, value) {
 const store = {get: () => database('get'), put: v => database('put', v), remove: () => database('delete')};
 const ui = mount({
   onScan: () => scanner.start(), onCancelScan: () => scanner.stop(),
-  onLink: value => phone.pair(value, {manual: true}), onDisconnect: () => phone.disconnect(),
+  onImage: file => scanner.scanImage(file), onDisconnect: () => phone.disconnect(),
   onRetry: () => phone.retry(), onSend: text => phone.submit(text),
   onSelect: id => phone.select(id), onCreate: id => phone.create(id),
   onSearch: query => phone.search(query), onMoreThreads: () => phone.more(),
@@ -36,11 +39,6 @@ const phone = createPhone({origin: location.origin, ui, store, socket: url => ne
 window.addEventListener('pagehide', () => { scanner.stop(); phone.suspend(); });
 window.addEventListener('pageshow', event => { if (event.persisted) phone.retry(); });
 window.addEventListener('online', () => phone.retry());
-window.addEventListener('hashchange', () => {
-  if (!location.hash) return;
-  const value = location.href;
-  history.replaceState(null, '', '/');
-  void phone.pair(value);
-});
-void phone.init(invite).catch(() => ui.toast('连接初始化失败，请刷新后重新扫码。'));
-invite = null;
+window.addEventListener('hashchange', clearLegacyFragment);
+clearLegacyFragment();
+void phone.init().catch(() => ui.toast('连接初始化失败，请刷新后重新扫码。'));

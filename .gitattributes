@@ -2,3 +2,5 @@
 *.png binary
 # Keep the original Apache license notice, including its final blank line.
 web/vendor/jsqr.LICENSE.txt -text whitespace=-blank-at-eof
+# Whitespace in the bundled SDK's multiline code generation strings is literal.
+plugins/cloud-dot/vendor/mcp-apps.js -text whitespace=-blank-at-eol

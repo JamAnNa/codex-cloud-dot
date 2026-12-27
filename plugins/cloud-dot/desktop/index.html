@@ -4,86 +4,72 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>Cloud DOT · 设备配对</title>
+  <title>配对</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/page.mjs"></script>
 </head>
 <body>
   <header>
     <div class="brand">
-      <svg aria-hidden="true" width="36" height="36" viewBox="0 0 40 40" fill="none">
+      <svg aria-hidden="true" width="32" height="32" viewBox="0 0 40 40" fill="none">
         <circle cx="20" cy="20" r="12" fill="#cc6440"/>
         <path d="M8 21C-2 33 4 37 21 27S44 1 27 10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
         <circle cx="30" cy="20" r="2.6" fill="currentColor"/>
       </svg>
       Cloud DOT
     </div>
+    <h1>配对</h1>
     <span id="status" role="status">正在连接</span>
   </header>
   <main>
-    <section class="guide" aria-labelledby="title">
-      <h1 id="title">将手机与这台电脑配对</h1>
-      <p id="intro">准备就绪后，在这里用手机扫码。</p>
-      <ol id="steps">
-        <li>在 3 分钟内用本人的手机扫描二维码。</li>
-        <li>核对两端显示的六位数字。</li>
-        <li>在这台电脑上批准配对。</li>
-      </ol>
-      <aside>
-        <svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true">
+    <div class="guide">
+      <p id="prompt">正在准备二维码…</p>
+      <p id="detail">请保持电脑联网，并让 Codex 继续运行。</p>
+      <p id="feedback" role="alert" hidden></p>
+    </div>
+    <div class="visual">
+      <img width="246" height="246" id="qr" alt="请用自己的手机扫描此二维码" draggable="false" hidden>
+      <p id="code" role="status" hidden></p>
+      <svg id="devices" viewBox="0 0 204 120" width="204" height="120" aria-hidden="true">
+        <path d="M17 96V26q0-7 7-7h117q7 0 7 7v25M5 96h117M5 96q2 10 13 10h105M62 97h37"/>
+        <circle cx="81" cy="58" r="19" fill="#cc6440" stroke="none"/>
+        <path d="M60 61c-16 19-5 24 22 8s39-39 11-28"/>
+        <circle cx="98" cy="58" r="3.8" fill="currentColor" stroke="none"/>
+        <rect x="135" y="34" width="52" height="77" rx="8" fill="var(--paper)"/>
+        <path d="M155 41h12m-13 63h14"/>
+        <path class="accent" d="M161 23v-9m11 11 6-11m3 17 12-7"/>
+        <path id="check" class="accent" d="m149 72 8 8 16-18" stroke-width="4"/>
+      </svg>
+      <p id="clock" role="timer" hidden></p>
+    </div>
+    <aside aria-labelledby="scope-title">
+      <h2 id="scope-title">
+        <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true">
           <rect x="4" y="10" width="16" height="11" rx="3"/>
           <path d="M7 10V7a5 5 0 0 1 10 0v3m-5 4v3"/>
         </svg>
-        <div>
-          <h2>授权范围与期限</h2>
-          <p>手机可访问<strong>这台电脑上当前 Codex 用户的全部对话与工作区</strong>，按项目搜索、阅读历史、新建对话、发送任务，并逐次批准命令和文件变更。任务会使用本机 Codex 的账户额度。</p>
-          <p><strong>授权不会自动过期。</strong>手机会自动重连，你可以随时在手机或电脑上解除配对。请只批准自己的设备，切勿分享二维码或配对链接。</p>
-        </div>
-      </aside>
-    </section>
-    <section class="panel" aria-label="配对操作">
-      <p id="progress" role="status">正在准备配对…</p>
-      <div id="offering" hidden>
-        <img width="292" height="292" id="qr" alt="请用本人的手机扫描配对二维码">
-        <button id="copy" class="text" type="button">
-          <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="m10 14 4-4m-3-3 3-3a4.3 4.3 0 0 1 6 6l-3 3M7 11l-3 3a4.3 4.3 0 0 0 6 6l3-3"/>
-          </svg>
-          复制手机邀请链接
-        </button>
-      </div>
-      <div id="confirm" hidden>
-        <h2>核对手机上的数字</h2>
-        <p id="code" role="status"></p>
-        <p class="caption">数字不同，或这次配对不是你发起的，请拒绝。</p>
-        <div class="actions">
-          <button id="reject" type="button">拒绝</button>
-          <button id="approve" type="button" class="primary">数字一致，批准设备配对</button>
-        </div>
-      </div>
-      <div id="paired" hidden>
-        <svg class="seal" width="94" height="86" viewBox="0 0 94 86" aria-hidden="true">
-          <path d="M75 35C76 64 63 76 42 76 19 76 7 57 10 36S33 4 55 12" stroke-width="3"/>
-          <path d="m27 40 13 15 39-39" stroke="#b84d2d" stroke-width="5"/>
-          <path d="M68 12V4m15 22 8-1m-11 9 6 6" stroke-width="2.4"/>
+        授权范围与期限
+      </h2>
+      <p>配对后，手机可查看<strong>本机当前 Codex 用户可见的全部项目和对话</strong>，新建对话、发送任务，并逐次审批命令和文件变更。任务会使用本机账户的额度。</p>
+      <p><strong>授权长期有效，直到解除配对。</strong>你可以随时在手机或此处解除配对。</p>
+    </aside>
+    <div class="actions" id="actions" hidden>
+      <button type="button" id="reject" hidden>拒绝</button>
+      <button type="button" id="approve" class="primary" hidden>数字一致，批准配对</button>
+      <button type="button" id="refresh" class="primary" hidden>
+        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M21 4v6h-6M3 20v-6h6M21 10a9.1 9.1 0 0 0-16-4M3 14a9.1 9.1 0 0 0 16 4"/>
         </svg>
-        <h2>配对成功</h2>
-        <p class="caption" id="presence"></p>
-        <button type="button" id="unbind">解除配对</button>
-      </div>
-      <div id="end" hidden>
-        <h2 id="end-title"></h2>
-        <p class="caption" id="end-detail"></p>
-      </div>
-      <p id="clock" hidden></p>
-      <p id="feedback" role="status" hidden></p>
-      <button type="button" id="cancel" class="text" hidden>取消配对</button>
-      <noscript>请启用 JavaScript 后，从 Codex 对话重新打开本机配对链接。</noscript>
-    </section>
+        重新生成
+      </button>
+      <button type="button" id="unbind" aria-haspopup="dialog" hidden>解除配对</button>
+      <span role="tooltip" id="pending"></span>
+    </div>
+    <noscript>配对需要 JavaScript。请启用后重新打开此面板。</noscript>
   </main>
   <dialog id="revoke-dialog" aria-labelledby="revoke-title" aria-describedby="revoke-detail">
-    <h2 id="revoke-title">解除这台手机的配对？</h2>
-    <p id="revoke-detail">解除后，这台手机将无法继续读取对话、发送任务或审批操作。再次连接时需要重新配对。</p>
+    <h2 id="revoke-title">解除配对？</h2>
+    <p id="revoke-detail">这台手机将无法继续查看项目和对话、发送任务或审批操作。再次连接需要重新扫码。</p>
     <div class="actions">
       <button id="keep" type="button" autofocus>取消</button>
       <button id="revoke" type="button" class="primary">解除配对</button>
