@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="492" viewBox="0 0 1080 492" role="img" aria-labelledby="title desc">
+<title id="title">配对示意 · 核对电脑和手机上的六位数字</title>
+<desc id="desc">电脑和手机显示相同的虚构示例数字 314159。在电脑上核对授权范围，再选择数字一致，批准配对。</desc>
+<style>
+  text{font-family:"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC","Noto Sans SC",sans-serif;fill:#292721}
+  .wordmark{font-family:Georgia,"Times New Roman",serif;font-weight:700;letter-spacing:-.75px}
+  .muted{fill:#6d665b}
+  .clay{fill:#a8472a}
+  .heavy{font-weight:650}
+  .white{fill:#fff}
+  .center{text-anchor:middle}
+  .line{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  .mono{font-family:Consolas,"SFMono-Regular",monospace}
+</style>
+<defs>
+  <g id="planet">
+    <path d="M8 21C-2 33 4 37 21 27S44 1 27 10" fill="none" stroke="#302c24" stroke-width="2.3" stroke-linecap="round"/>
+    <circle cx="20" cy="20" r="12" fill="#ce6039"/>
+    <path d="M8.6 32.2c3.4-.4 8-2.65 12.4-5.2s7.25-4.7 10.2-7.3" stroke="#fffaf0" stroke-width="1.8" fill="none"/>
+    <circle cx="30" cy="20" r="2.8" fill="#292721"/>
+  </g>
+</defs>
+<rect width="1080" height="492" rx="24" fill="#f1ebdf"/>
+<path d="M0 408Q166 256 390 380T830 368T1080 352V468Q1080 492 1056 492H24Q0 492 0 468Z" fill="#e7e4d6"/>
+<g fill="none" stroke="#dacfb9" stroke-width="1.6">
+  <path d="M0 143C100 37 203 3 361 81S745 204 893 78Q988 2 1080 69"/>
+  <path d="M0 156C95 52 196 21 359 95S740 223 896 92Q988 17 1080 83"/>
+</g>
+<!-- The two screens share a fictitious comparison code, never an invitation. -->
+<rect x="51" y="65" width="540" height="383" rx="23" fill="#30271d" opacity=".09"/>
+<rect x="45" y="55" width="540" height="383" rx="23" fill="#fffcf6" stroke="#cabfae" stroke-width="1.6"/>
+<use href="#planet" x="69" y="71"/>
+<text class="wordmark" x="115" y="100" font-size="26">Cloud DOT</text>
+<path d="M274 79V104" stroke="#dcd3c6" stroke-width="1.5"/>
+<text x="294" y="99" class="heavy" font-size="21">配对</text>
+<circle cx="451" cy="92" r="4.7" fill="#c65e36"/>
+<text x="466" y="99" font-size="19" class="muted">等待确认</text>
+<path d="M71 126H559" stroke="#e1dace" stroke-width="1.5"/>
+<g class="center">
+  <text x="315" y="173" font-size="26" class="heavy">核对手机上的六位数字</text>
+  <rect x="145" y="196" width="340" height="81" rx="16" fill="#faecdf"/>
+  <text x="320" y="254" font-size="53" font-weight="600" letter-spacing="10" class="clay mono">314159</text>
+</g>
+<g transform="translate(107 302)" fill="none" stroke="#706757" stroke-width="2" stroke-linecap="round">
+  <rect x="2.5" y="9" width="17" height="13" rx="3"/>
+  <path d="M6 9V6a5 5 0 0 1 10 0v3m-5 5v3"/>
+</g>
+<text x="143" y="322" font-size="19" class="muted">手机可访问当前用户的所有项目和对话</text>
+<rect x="77" y="353" width="130" height="56" rx="13" fill="#fffcf6" stroke="#c5bbac" stroke-width="1.6"/>
+<rect x="220" y="353" width="333" height="56" rx="13" fill="#b74f2f"/>
+<text x="142" y="389" font-size="21" class="center heavy">拒绝</text>
+<text x="386" y="389" font-size="21" class="center heavy white">数字一致，批准配对</text>
+<!-- Confirmation mark -->
+<path d="M586 238H690" stroke="#77826b" stroke-width="2.5" stroke-dasharray="4 6"/>
+<g transform="translate(638 238)">
+  <circle r="24" fill="#526e55"/>
+  <path d="m-10 0 7 7L11-8" stroke="#fffdf8" stroke-width="3.5" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M-17-34l-4-8m20 3v-12m17 17 5-10" fill="none" stroke="#c25b34" stroke-width="2.6" stroke-linecap="round"/>
+</g>
+<!-- Phone -->
+<rect x="701" y="32" width="346" height="445" rx="40" fill="#312920" opacity=".11"/>
+<rect x="690" y="23" width="346" height="445" rx="40" fill="#2b2925"/>
+<rect x="698" y="31" width="330" height="429" rx="33" fill="#faf8f2"/>
+<rect x="828" y="43" width="70" height="6" rx="3" fill="#2b2925"/>
+<use href="#planet" transform="translate(717 70) scale(.86)"/>
+<text x="756" y="96" font-size="22" class="wordmark">Cloud DOT</text>
+<circle cx="916" cy="88" r="4.5" fill="#c65e36"/>
+<text x="928" y="95" font-size="18" class="muted">等待确认</text>
+<path d="M719 119H1006" stroke="#ded9ce"/>
+<g class="center">
+  <text x="863" y="173" class="heavy" font-size="26">请在电脑上确认</text>
+  <text x="867" y="254" class="mono clay" font-size="51" letter-spacing="7" font-weight="600">314159</text>
+  <text x="863" y="302" class="muted" font-size="19">两端数字一致后再批准。</text>
+  <rect x="734" y="349" width="258" height="54" rx="13" fill="#faf8f2" stroke="#c6bdae" stroke-width="1.6"/>
+  <text x="863" y="383" class="heavy" font-size="20">取消配对</text>
+</g>
+<rect x="810" y="442" width="106" height="5" rx="2.5" fill="#302d27"/>
+</svg>
