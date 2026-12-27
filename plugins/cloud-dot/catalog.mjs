@@ -375,5 +375,21 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
     }
   }
 
-  return { identity, list, get, history, image, create, send, watch, close: abort };
+  // A short-lived independent connection is used only when a signed upgrade
+  // is available. Do not subscribe, resume threads or request their messages.
+  async function idle() {
+    await (ready ??= initialize());
+    let cursor;
+    do {
+      const page = await request('thread/loaded/list', { cursor, limit: 100 });
+      for (const threadId of page.data) {
+        const {thread} = await request('thread/read', { threadId, includeTurns: false });
+        if (thread?.id !== threadId || !['idle','notLoaded'].includes(thread.status?.type)) return false;
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+    return true;
+  }
+
+  return { identity, idle, list, get, history, image, create, send, watch, close: abort };
 }

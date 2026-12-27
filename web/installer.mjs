@@ -26,7 +26,9 @@ export function installCommand(platform, assets, origin) {
       'if [ "$(uname -s)" = Darwin ]; then sum=$(shasum -a 256 < "$f"); else sum=$(sha256sum < "$f"); fi;',
       '[ "${sum%% *}" = "$h" ] || { echo "Cloud DOT checksum mismatch"; exit 1; };',
       'mkdir -p "$d"; tar -xzf "$f" -C "$d";',
-      'codex plugin marketplace add "$d"; codex plugin add cloud-dot@jamanna-cloud-dot)'
+      'codex plugin marketplace add "$d";',
+      ...(assets.signed ? ['printf %s "' + origin + '/install/" > "$d/update-source";'] : []),
+      'codex plugin add cloud-dot@jamanna-cloud-dot)'
     ].join(' ')
   }
 
@@ -50,7 +52,9 @@ export function installCommand(platform, assets, origin) {
     "if ([BitConverter]::ToString($sum).Replace('-','') -ne $h) { throw 'Cloud DOT checksum mismatch' };",
     "New-Item -ItemType Directory -Force -Path $d | Out-Null;",
     "tar.exe -xzf $f -C $d; if ($LASTEXITCODE) { throw 'Cloud DOT extraction failed' };",
-    "& $c plugin marketplace add $d; if ($LASTEXITCODE) { throw 'Could not add Cloud DOT marketplace' }; & $c plugin add cloud-dot@jamanna-cloud-dot; if ($LASTEXITCODE) { throw 'Could not install Cloud DOT' }",
+    "& $c plugin marketplace add $d; if ($LASTEXITCODE) { throw 'Could not add Cloud DOT marketplace' };",
+    ...(assets.signed ? ["[IO.File]::WriteAllText((Join-Path $d 'update-source'),'" + origin + "/install/');"] : []),
+    "& $c plugin add cloud-dot@jamanna-cloud-dot; if ($LASTEXITCODE) { throw 'Could not install Cloud DOT' }",
     "} finally { Remove-Item -LiteralPath $f } }"
   ].join(' ')
   return platform === 'cmd' ? 'powershell.exe -NoProfile -Command "' + script + '"' : script

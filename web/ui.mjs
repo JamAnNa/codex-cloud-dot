@@ -140,6 +140,7 @@ function setupInstaller(el) {
   const assets = el('desktop-install').dataset?.packages
   if (!assets) return
   const packages = JSON.parse(assets)
+  el('install-updates').hidden = !packages.signed
   const platforms = { windows: 'PowerShell', cmd: 'CMD', unix: '终端' }
   let line
   function choose(selected) {

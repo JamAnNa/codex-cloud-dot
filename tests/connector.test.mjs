@@ -62,6 +62,13 @@ test('settings opens 配对 without a chat, credentials, QR data or a local link
   assert.deepEqual(relay, { type: 'string', title: '中转服务器', maxLength: 512 });
   const update = list.result.tools.find(x => x.name === caps.updateTool);
   assert.deepEqual(update.inputSchema.properties.set.properties.relayOrigin, relay);
+  const set = update.inputSchema.properties.set;
+  assert.equal(set.properties.autoUpdate.type, 'boolean');
+  assert.equal(set.minProperties, 1);
+  assert.deepEqual(set.required, []);
+  assert.equal(set.additionalProperties, false);
+  assert.equal('autoUpdate' in schema.schema.properties, false);
+  assert.deepEqual(schema.values, { relayOrigin: '' });
   assert.equal(schema.layout[0].items[0].tool,'cloud_dot_pair');
   const tool = list.result.tools.find(x => x.name === schema.layout[0].items[0].tool);
   assert.equal(tool.title,'配对');
@@ -78,6 +85,23 @@ test('settings opens 配对 without a chat, credentials, QR data or a local link
   assert.match(text, /<title>配对<\/title>/);
   assert.match(text,/cloud_dot_panel_open/);
   assert.doesNotMatch(text, /src="\/page.mjs"|#grant=|#pair=|\/control\b|复制手机邀请|手机配对|data:image\/gif;base64,[a-zA-Z0-9+/]{30}/);
+});
+
+test('source installations reject update toggles and unknown settings before changing the relay', () => {
+  const name = 'cloud_dot_settings_update';
+  const marker = 'unused-setting.example';
+  const set = (id, value) => request(id, 'tools/call', { name, arguments: { set: value } });
+  const [, toggle, unknown, empty, current] = run([
+    ...handshake, set(2, { autoUpdate: true, relayOrigin: marker }),
+    set(3, { relayOrigin: marker, extra: true }), set(4, {}),
+    request(5, 'tools/call', { name: 'cloud_dot_settings_read', arguments: {} })
+  ]);
+  for (const { result } of [toggle, unknown, empty]) {
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /设置|自动更新/);
+    assert.ok(!JSON.stringify(result).includes(marker));
+  }
+  assert.deepEqual(current.result.structuredContent.values, { relayOrigin: '' });
 });
 
 test('wake requires host context and confirmation, never accepts text or another thread', () => {

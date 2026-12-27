@@ -11,12 +11,14 @@ export function deviceManager(host, store = deviceStore(localOptions.env.CODEX_H
   settings = relaySettings(localOptions.env.CODEX_HOME)) {
   let active, activeOrigin, closed = false;
   let last = Promise.resolve();
+  let pending = 0;
 
   function serial(fn) {
+    pending++;
     const job = last.then(async () => {
       if (closed) throw Error('closed');
       return fn();
-    });
+    }).finally(() => { pending--; });
     last = job.catch(() => {});
     return job;
   }
@@ -67,6 +69,7 @@ export function deviceManager(host, store = deviceStore(localOptions.env.CODEX_H
   }
 
   return {
+    get busy() { return pending > 0 || Boolean(active?.busy); },
     relayOrigin: () => settings.read(),
     setRelayOrigin: value => serial(async () => {
       const origin = normalizeRelayOrigin(value);

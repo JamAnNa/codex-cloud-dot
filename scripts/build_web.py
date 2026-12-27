@@ -8,7 +8,7 @@ from shutil import copyfile
 from build_installers import build_installers
 
 
-def build(destination, cache, packages=None):
+def build(destination, cache, packages=None, signing_key=None):
     root = Path(__file__).resolve().parents[1]
     assets = [
         "index.html", "style.css", "devices.svg", "app.mjs", "ui.mjs", "phone.mjs",
@@ -19,8 +19,17 @@ def build(destination, cache, packages=None):
     if not all(path.is_file() for path in files.values()):
         raise SystemExit("Missing a required browser asset")
     destination.mkdir(parents=True, exist_ok=False)
+    pinned = None
+    if signing_key:
+        from release_signing import public_key, sign_release
+        pinned = public_key(signing_key)
     if packages is None:
-        packages = build_installers(destination / "install", cache)
+        packages = build_installers(destination / "install", cache, pinned)
+    if pinned:
+        release = destination / "install" / "release.json"
+        release.parent.mkdir(exist_ok=True)
+        release.write_bytes(json.dumps(sign_release(signing_key, packages)).encode("utf8"))
+        packages = dict(packages, signed=True)
     for name, source in files.items():
         path = destination / name
         path.parent.mkdir(exist_ok=True)
@@ -39,5 +48,6 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
     parser.add_argument("--runtime-cache", type=Path, default=Path("build/node"))
+    parser.add_argument("--signing-key", type=Path, help="External Ed25519 key for automatic updates")
     args = parser.parse_args()
-    build(args.destination, args.runtime_cache)
+    build(args.destination, args.runtime_cache, signing_key=args.signing_key)

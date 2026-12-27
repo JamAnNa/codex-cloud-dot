@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs';
 import { randomUUID, webcrypto } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { createHost } from './host.mjs';
-import { existingCheck, lastCheck, scheduleCheck, stopChecks, validId } from './wake.mjs';
+import { existingCheck, lastCheck, scheduleCheck, stopChecks, validId, wakeBusy } from './wake.mjs';
+import { createUpdater } from './updater.mjs';
+import { createCatalog } from './catalog.mjs';
 import { deviceManager } from './device-manager.mjs';
 import { panelCapabilities, panelTools, panelCalls, resources } from './panel.mjs';
 
@@ -43,12 +45,23 @@ const unpair = {
   annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }
 };
 const tools = [tool, wakeTest, unpair, ...panelTools];
-const callPanel = panelCalls(device);
+const updates = createUpdater({
+  version,
+  busy: () => device.busy || wakeBusy(),
+  async idle() {
+    if (await host.ensure() !== 'ready') return false;
+    const catalog = createCatalog({ signal: AbortSignal.timeout(20000) });
+    try { return await catalog.idle(); }
+    finally { catalog.close(); }
+  }
+});
+const callPanel = panelCalls(device, updates);
 
 async function status(thread) {
   return {
     version,
     connector: 'ready',
+    update: updates?.status(),
     startedAt,
     uptimeSeconds: Math.floor(process.uptime()),
     threadContext: Boolean(thread),
@@ -76,6 +89,7 @@ async function handle(message) {
   if (id === undefined) {
     if (method === 'notifications/initialized' && phase === 'starting') {
       phase = 'ready';
+      updates?.start();
       void host.ensure().then(() => device.restore()).catch(() => {});
     }
     return;
@@ -132,6 +146,7 @@ async function handle(message) {
 
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
 function shutdown() {
+  updates?.stop();
   device.stop();
   stopChecks();
   host.close();

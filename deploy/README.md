@@ -15,6 +15,25 @@ python scripts/build_web.py dist/cloud-dot
 
 目标目录须尚不存在。更新时用新目录打包。将生成的 `dist/cloud-dot/` 内容一起放入站点根目录，保留 `vendor/` 和 `install/`。请允许浏览器加载 `/installer.mjs`，并允许终端下载 `/install/` 下的版本化 `.tar.gz` 安装包。不要混用不同构建的页面和安装包。仓库、镜像归档、证书和私钥均放在站点目录之外。
 
+### 可选的签名发布与自动更新
+
+每个站点使用自己的发布密钥，互不依赖。上面未传入密钥的构建命令仍可用于手动更新。要让从本站安装的电脑自动更新，请在受信任的构建机上安装 Python 的 `cryptography`，首次发布时生成一把专用密钥。
+
+```sh
+python -m pip install cryptography
+python scripts/release_signing.py --init-key "$HOME/.config/cloud-dot-publisher/release.key"
+```
+
+第一次及以后每次发布都使用下面的命令，目标目录须尚不存在。每次发布使用新版本号，避免复用同一个安装包文件名。
+
+```sh
+python scripts/build_web.py dist/cloud-dot --signing-key "$HOME/.config/cloud-dot-publisher/release.key"
+```
+
+构建产物包含公钥和签名清单。将安装包先发布到本站的 `/install/`，可下载后再切换网页和 `/install/release.json`。若反向代理使用允许列表，请放行清单的 HTTPS GET 请求，避免长期缓存。客户端无需 Git 和系统 Node.js，下载不跟随跨站重定向。
+
+保留发布私钥，不要放进仓库、容器或站点目录。Windows 上的密钥文件受当前用户 DPAPI 保护，后续签名需要使用原电脑和用户。其他系统上请保留仅所有者可读写的文件权限。更换密钥或迁移下载域名后，用户需要从新站点重新安装一次以确认新的信任来源。
+
 选择与部署主机架构一致的构建环境。两种引擎共用 [Containerfile](../Containerfile)，运行镜像只含非特权 Go 程序和许可文件。
 
 **Docker**

@@ -29,7 +29,7 @@ SHA256 = {
 
 # Only package the plugin's files, never a developer's entire working directory.
 FILES = """
-LICENSE plugin.json mcp.json server.mjs host.mjs catalog.mjs conversation.mjs live.mjs actions.mjs
+LICENSE plugin.json mcp.json server.mjs host.mjs catalog.mjs conversation.mjs live.mjs actions.mjs updater.mjs
 device-manager.mjs device-store.mjs device-view.mjs link.mjs media.mjs pairing.mjs
 panel.mjs relay-settings.mjs wake.mjs desktop/bridge.mjs desktop/index.html
 desktop/page.mjs desktop/style.css skills/cloud-dot-info/SKILL.md vendor/mcp-apps.js
@@ -77,7 +77,7 @@ def add(bundle, name, source, size, mode=0o644):
     bundle.addfile(entry, source)
 
 
-def pack(destination, cache, target):
+def pack(destination, cache, target, public_key=None):
     source, stem = runtime(cache, target)
     binary = 'node.exe' if target.startswith('win-') else 'node'
     executable = f'runtime/{binary}'
@@ -98,6 +98,9 @@ def pack(destination, cache, target):
                 mcp['mcpServers']['cloud_dot']['command'] = './' + executable
                 data = json.dumps(mcp, indent=2).encode()
             add(bundle, f'{prefix}/{name}', BytesIO(data), len(data))
+        if public_key:
+            key = public_key.encode('ascii')
+            add(bundle, f'{prefix}/update-key.txt', BytesIO(key), len(key))
         members = {f'{stem}/LICENSE': ('runtime/LICENSE', 0o644),
                    f'{stem}/' + ('node.exe' if binary == 'node.exe' else 'bin/node'): (executable, 0o755)}
         if source.suffix == '.zip':
@@ -119,12 +122,12 @@ def pack(destination, cache, target):
     return archive
 
 
-def build_installers(destination, cache):
+def build_installers(destination, cache, public_key=None):
     cache.mkdir(parents=True, exist_ok=True)
     destination.mkdir(parents=True, exist_ok=False)
     assets = {}
     for target in SHA256:
-        path = pack(destination, cache, target)
+        path = pack(destination, cache, target, public_key)
         assets[target] = digest(path)
         print('Packaged', path.name, flush=True)
     return {'version': VERSION, 'hashes': assets}

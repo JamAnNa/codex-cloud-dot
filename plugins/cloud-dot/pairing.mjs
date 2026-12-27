@@ -33,6 +33,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
   let bindingId = restored?.bindingId;
   let channel, candidate, challenge, client, online = false, timer;
   let monitor, pairedElsewhere = false, approvalInProgress = false, lastSequence = 0;
+  let joining = false, inFlight = 0;
   let imageSupport = false, perThread = false, live = false, stopWatch;
   const tasks = new Map();
   const isCurrent = () => store.isCurrent(bindingId);
@@ -106,9 +107,16 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
     onClose();
   }
 
+  // Include asynchronous validation and the last reply after a task settles.
+  async function track(operation) {
+    inFlight++;
+    try { return await operation(); }
+    finally { inFlight--; }
+  }
+
   function notify(payload) {
     if (!online || phase !== 'paired') return;
-    channel.send({ ...payload, challenge, client }).catch(() => {});
+    track(() => channel.send({ ...payload, challenge, client })).catch(() => {});
   }
 
   function firstApproval(threadId) {
@@ -362,17 +370,23 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
       if (invitation) phase = connected ? 'offering' : 'connecting';
     }
     reset(false);
-    channel = connect({ url: endpoint.href, role: 'desktop', identity, socket,
-      onError(reason) { reset(false); pairedElsewhere = reason === 'occupied'; },
+    channel = connect({ url: endpoint.href, role: 'desktop', identity,
+      socket(url) { joining = true; return socket(url); },
+      onError(reason) {
+        reset(false);
+        joining = false;
+        pairedElsewhere = reason === 'occupied';
+      },
       async onPeer(present) {
         reset(true);
         pairedElsewhere = false;
+        joining = false;
         if (present) {
           challenge = randomUUID();
           await channel.send({ type: 'challenge', challenge, scope });
         }
       },
-      async onData(packet) {
+      onData: packet => track(async () => {
         if (!challenge || packet.challenge !== challenge || !validId(packet.client) ||
             phase === 'closed' || (invitation && Date.now() >= expiresAt)) return;
         if (invitation && packet.type === 'pair' && phase === 'offering' && !client) {
@@ -416,7 +430,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
           first.end(packet.choice);
         }
         if (packet.type === 'message' || packet.type === 'steer') handleMessage(packet);
-      }
+      })
     });
   }
 
@@ -434,6 +448,10 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
   } catch (error) { stop('offline'); throw error; }
   return {
     get bindingId() { return bindingId; },
+    get busy() {
+      return phase !== 'closed' && (phase !== 'paired' || joining || Boolean(challenge && !online) || pairedElsewhere ||
+        approvalInProgress || inFlight > 0 || tasks.size > 0 || approvals.size > 0);
+    },
     state, control, revoke,
     close() { stop('offline'); },
     invalidate() { stop('revoked'); }

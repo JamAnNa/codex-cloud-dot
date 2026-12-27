@@ -24,12 +24,18 @@ export function lastCheck(thread) {
   return receipt(checks.get(thread));
 }
 
+const pending = check => check?.state === 'scheduled' || check?.state === 'submitting';
+export function wakeBusy() {
+  for (const check of checks.values()) if (pending(check)) return true;
+  return false;
+}
+
 export function existingCheck(thread, requestId) {
   const key = thread + '/' + requestId;
   const same = receipts.get(key);
   if (same) return receipt(same);
   const active = checks.get(thread);
-  if (active && ['scheduled', 'submitting'].includes(active.state)) {
+  if (pending(active)) {
     receipts.set(key, active);
     active.keys.add(key);
     return receipt(active);
