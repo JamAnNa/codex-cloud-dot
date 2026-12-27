@@ -8,7 +8,7 @@ const ROOT = self.location.origin + '/';
 function shellRequest([path, hash]) {
   const url = new URL(path, ROOT);
   if (url.origin !== self.location.origin || url.pathname !== path ||
-      !/^\/(?:index\.html|[\w.-]+\.(?:mjs|css|svg|webmanifest)|icons\/[\w.-]+\.(?:png|svg)|vendor\/[\w.-]+\.(?:js|txt))$/.test(path) ||
+      !/^\/(?:index\.html|favicon\.ico|[\w.-]+\.(?:mjs|css|svg|webmanifest)|icons\/[\w.-]+\.(?:png|svg)|vendor\/[\w.-]+\.(?:js|txt))$/.test(path) ||
       !/^[a-f0-9]{64}$/.test(hash)) throw Error('Invalid Cloud DOT shell asset');
   const bytes = hash.match(/../g).map(hex => parseInt(hex, 16));
   const integrity = 'sha256-' + btoa(String.fromCharCode(...bytes));

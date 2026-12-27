@@ -13,7 +13,7 @@ def build(destination, cache, packages=None, signing_key=None):
     root = Path(__file__).resolve().parents[1]
     assets = [
         "index.html", "style.css", "devices.svg", "app.mjs", "ui.mjs", "phone.mjs",
-        "manifest.webmanifest", "pwa.mjs", "icons/icon.svg", "icons/icon-192.png",
+        "manifest.webmanifest", "pwa.mjs", "favicon.ico", "icons/icon.svg", "icons/icon-192.png",
         "icons/icon-512.png", "icons/maskable-512.png", "icons/apple-touch-icon.png",
         "installer.mjs", "scanner.mjs", "rich.mjs", "rich.css", "vendor/jsQR.js", "vendor/jsqr.LICENSE.txt",
     ]

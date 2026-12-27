@@ -12,6 +12,7 @@ const previous = 'cloud-dot-shell-old';
 const files = {
   '/index.html': '首页', '/app.mjs': 'app', '/style.css': 'style',
   '/manifest.webmanifest': '{}', '/vendor/jsQR.js': 'qr',
+  '/favicon.ico': readFileSync(new URL('../web/favicon.ico', import.meta.url)),
   '/icons/icon-192.png': Buffer.from([0, 128, 255]),
 };
 const hashes = Object.fromEntries(Object.entries(files).map(([path, body]) =>
