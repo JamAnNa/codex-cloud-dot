@@ -79,6 +79,10 @@ export function deviceView(catalog, initialThread) {
     get selected() { return selected; },
     get loaded() { return selectedLoaded; },
     navigate,
+    image(threadId, id) {
+      if (!selectedLoaded || threadId !== selected || !validId(id)) throw problem('image_unavailable');
+      return catalog.image(threadId, id);
+    },
     send(id, text, options) {
       if (!selectedLoaded || id !== selected) throw problem('thread_unavailable');
       return catalog.send(selected, text, options);

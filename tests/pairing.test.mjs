@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { screenshot } from './fixture-image.mjs';
 import { mkdtemp, copyFile, unlink, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +13,8 @@ import WebSocket from '../plugins/cloud-dot/vendor/ws/wrapper.mjs';
 import { decodeQR } from './decode-qr.mjs';
 
 const origin = 'https://dot.edai.work';
+
+
 const root = await mkdtemp(join(tmpdir(), 'cloud-dot-mobile-'));
 await copyFile(new URL('../web/phone.mjs',import.meta.url), join(root,'phone.mjs'));
 await copyFile(new URL('../plugins/cloud-dot/link.mjs',import.meta.url), join(root,'link.mjs'));
@@ -103,12 +106,25 @@ test('scan GIF, verify, select a thread, exchange, approve once, reconnect and r
   let bound, selected, prompts=0, accepted=0, view, socket, session, approval, catalog, active;
   const thread=randomUUID();
   const messages=[];
+  const snapshot=screenshot(), handle=randomUUID();
+  let imageReads=0;
   let binding;
   const pcStore={async isCurrent(id){return binding?.bindingId===id;},
     async save(record){binding=record;},async remove(){binding=null;}};
   const row={id:thread,title:'Fixture',cwd:'/fixture',updatedAt:1};
   const createCatalog=()=>({identity:async()=>'fixture', get:async()=>row, list:async()=>({threads:[row]}),
-    close(){},history:async()=>({messages:[]}),async send(target,text,{onApproval,signal}){
+    close(){},history:async()=>({messages:[]}),
+    async image(target,id) {
+      imageReads++;
+      if(target!==thread || id!==handle) throw Error('Not in this thread');
+      return snapshot;
+    },
+    async send(target,text,{onApproval,signal,image}){
+    if (image) {
+      assert.ok(target===thread && image===snapshot);
+      assert.equal(text,'');
+      return {text:'[测试](https://example.org)',images:[{id:handle,alt:'合成截图'}]};
+    }
     bound=target; prompts++;
     assert.equal(text,'中文合成消息\nhello');
     const action=await onApproval({kind:'command', command:'Get-Location', cwd:'fixture'},signal);
@@ -172,6 +188,17 @@ test('scan GIF, verify, select a thread, exchange, approve once, reconnect and r
     }
     assert.equal(prompts,2);
     assert.equal(accepted,2);
+    assert.equal(view.images,true);
+    assert.ok(snapshot.length>65536);
+    assert.equal(phone.submit('',snapshot),true);
+    await until(()=>view.canSend,'image reply');
+    assert.equal(messages.at(-1).images?.[0].id,handle);
+    assert.equal(messages.at(-1).text,'[测试](https://example.org)');
+    assert.equal(imageReads,0);
+    const [first,second]=await Promise.all([phone.loadImage(handle),phone.loadImage(handle)]);
+    assert.ok(first===snapshot && second===snapshot);
+    assert.equal(imageReads,1);
+    await assert.rejects(phone.loadImage(randomUUID()),/图片/);
     await phone.disconnect();
     await until(()=>desktop.state().phase==='closed','revocation');
     assert.ok(session===null && binding===null);

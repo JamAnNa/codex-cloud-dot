@@ -28,7 +28,8 @@ const store = {get: () => database('get'), put: v => database('put', v), remove:
 const ui = mount({
   onScan: () => scanner.start(), onCancelScan: () => scanner.stop(),
   onImage: file => scanner.scanImage(file), onDisconnect: () => phone.disconnect(),
-  onRetry: () => phone.retry(), onSend: text => phone.submit(text),
+  onRetry: () => phone.retry(), onSend: (text, image) => phone.submit(text, image),
+  onImageLoad: id => phone.loadImage(id),
   onSelect: id => phone.select(id), onCreate: id => phone.create(id),
   onSearch: query => phone.search(query), onMoreThreads: () => phone.more(),
   onMoreHistory: () => phone.older(),

@@ -4,6 +4,7 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import { openProxy, sendConnectedTurn } from './conversation.mjs';
 import { localOptions } from './host.mjs';
 import { validId } from './wake.mjs';
+import { createMedia, withoutImages } from './media.mjs';
 
 const sources = ['cli', 'vscode', 'appServer'];
 const filter = {
@@ -35,6 +36,7 @@ function safeText(value) {
   if (/<(?:system|developer|environment_context|codex_delegation|permissions instructions|app-context|skills_instructions|INSTRUCTIONS)\b/i.test(value) ||
       /^\s*#\s*AGENTS\.md instructions\b/i.test(value)) return '';
   return value
+    .replace(/cloud-dot(?::|%3a)pair(?::|%3a)v\d+(?::|%3a)[\w.%~+-]+/gi, '[已隐藏配对凭据]')
     .replace(/-----BEGIN [^\r\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^\r\n]*PRIVATE KEY-----|$)/gi, '[已隐藏密钥]')
     .replace(/(?:https?:\/\/[^\s#?]*)?(?:[#?&]|%23)(?:grant|pair|device|token|secret|access_token)(?:=|%3D)[^\s]+/gi, '[已隐藏授权链接]')
     .replace(/\b(?:(?:cpakm_|sk-|gh[pousr]_|github_pat_|xox[baprs]-)[a-zA-Z0-9+_./=-]+|(?:Bearer|Basic)\s+[a-zA-Z0-9+_./=-]+)/gi, '[已隐藏凭据]')
@@ -47,28 +49,9 @@ function visible(t) {
 }
 
 function brief(t) {
-  const title = (safeText(t.name) || safeText(t.preview) || '新对话').replace(/\s+/g, ' ').trim();
+  const title = (safeText(withoutImages(t.name || '')) || safeText(withoutImages(t.preview || '')) ||
+    '新对话').replace(/\s+/g, ' ').trim();
   return { id: t.id, title: title.slice(0, 160), cwd: t.cwd, updatedAt: t.updatedAt };
-}
-
-function messagesFor(turn) {
-  const messages = [];
-  let last;
-  for (const item of turn.items) {
-    if (item.type === 'userMessage') {
-      const text = safeText(item.content.filter(x => x.type === 'text' && typeof x.text === 'string')
-        .map(x => x.text).join('\n'));
-      if (text) messages.push({ side: 'me', text });
-    }
-    if (item.type === 'agentMessage') last = item;
-  }
-  if (turn.status === 'completed' && last && !last.delivery &&
-      (last.phase == null || last.phase === 'final_answer') && !last.moderation?.moderated &&
-      (!last.moderation?.display || last.moderation.display.mode === 'show')) {
-    const text = safeText(last.text);
-    if (text) messages.push({ side: 'computer', text });
-  }
-  return messages;
 }
 
 // Keep server cursors intact. Only an individual oversize turn ever needs truncation.
@@ -77,8 +60,8 @@ function fitTurn(page) {
   let low = 0, high = budget;
   const { messages } = page;
   const clipped = length => ({
-    ...page, messages: messages.map(({ side, text }) => ({
-      side, text: text.length <= length ? text : text.slice(0, length).replace(/[\uD800-\uDBFF]$/, '') + suffix
+    ...page, messages: messages.map(({ text, ...rest }) => ({
+      ...rest, text: text.length <= length ? text : text.slice(0, length).replace(/[\uD800-\uDBFF]$/, '') + suffix
     }))
   });
   while (low < high) {
@@ -93,6 +76,7 @@ function fitTurn(page) {
 export function createCatalog({ signal, expectedIdentity } = {}) {
   const home = localOptions.env.CODEX_HOME;
   const pending = new Map(), fresh = new Set(), sending = new Set();
+  const media = createMedia(home, request);
   let owner = expectedIdentity, seq = 0, ready, proxy, closed;
   const abort = () => stop('aborted');
 
@@ -106,6 +90,7 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
     }
     pending.clear();
     fresh.clear();
+    media.select(null);
     proxy?.close();
   }
   if (signal?.aborted) abort();
@@ -202,18 +187,29 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
   }
 
   async function history(id, { cursor } = {}) {
-    await get(id);
+    const thread = await get(id);
+    media.select(id);
     if (fresh.has(id)) return { messages: [], nextCursor: null };
     for (let limit = 12; limit > 0; limit = Math.floor(limit / 2)) {
       const page = await request('thread/turns/list', {
         threadId: id, sortDirection: 'desc', itemsView: 'summary', limit, cursor
       }, 'history_failed');
       await identity();
-      const out = { messages: page.data.reverse().flatMap(messagesFor), nextCursor: page.nextCursor ?? null };
+      const out = { messages: [], nextCursor: page.nextCursor ?? null };
+      for (const turn of page.data.reverse()) out.messages.push(...await media.messages(thread, turn, safeText));
+      await identity();
       if (size(out) <= budget) return out;
       if (page.data.length === 1) return fitTurn(out);
     }
     throw failure('history_failed');
+  }
+
+  async function image(threadId, imageId) {
+    if (!validId(imageId)) throw failure('image_unavailable');
+    await get(threadId);
+    const result = media.get(threadId, imageId);
+    if (!result) throw failure('image_unavailable');
+    return result;
   }
 
   async function create(cwd) {
@@ -223,6 +219,7 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
     await identity();
     if (!visible(thread) || relative(thread.cwd, cwd)) throw failure('create_failed');
     fresh.add(thread.id);
+    media.select(thread.id);
     return brief(thread);
   }
 
@@ -230,7 +227,8 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
     if (sending.has(id)) throw failure('thread_busy');
     sending.add(id);
     try {
-      await get(id);
+      const thread = await get(id);
+      media.select(id);
       const { onApproval } = options;
       const guarded = onApproval && (async (details, canceled) => {
         await identity();
@@ -239,16 +237,22 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
         await identity();
         return decision;
       });
-      const answer = await sendConnectedTurn(proxy.ws, id, text, { ...options, onApproval: guarded },
+      const items = [];
+      const answer = await sendConnectedTurn(proxy.ws, id, text,
+        { ...options, onApproval: guarded, onImage: item => items.push(item) },
         fresh.has(id) ? 'new' : 'resume');
       fresh.delete(id);
       await identity();
-      return answer;
+      items.push({ type: 'agentMessage', text: answer });
+      const [message] = await media.messages(thread, { items, status: 'completed' }, safeText, true);
+      await identity();
+      if (!message) throw failure('no_reply');
+      return message.images ? { text: message.text, images: message.images } : message.text;
     } catch (error) {
       if (closed === 'account_changed') throw failure(closed);
       throw error;
     } finally { sending.delete(id); }
   }
 
-  return { identity, list, get, history, create, send, close: abort };
+  return { identity, list, get, history, image, create, send, close: abort };
 }

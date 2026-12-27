@@ -1,4 +1,4 @@
-# Cloud DOT 1.12.7 验证记录
+# Cloud DOT 1.12.10 验证记录
 
 测试环境为 Windows、Codex CLI `0.180.0-alpha.5.1`、Node.js 26、Python 3.13 和 PowerShell 7.6。以下为本机实测结果，未连接日常使用的对话或真实模型账户。
 
@@ -21,6 +21,8 @@
 | 长期配对 | 退出测试连接器和手机实例，模拟手机时间前移 400 天后重新启动，自动打开上次对话，从另一条对话解除授权 | `scripts/verify_device.py` |
 | 本地授权 | Windows 用户保护、其他进程恢复、并发写入、旧授权撤销和损坏校验 | `tests/device-store.test.mjs` |
 | 账户边界 | 只读当前账号可见的本地交互对话，排除子代理、临时与已归档对话。账号变化时拒绝原授权，历史过滤系统与工具内容 | `scripts/verify_catalog.py` 和 `tests/catalog.test.mjs` |
+| 手机富文本 | 裸链接、Markdown、代码、引用与表格，仅将内容作为文本和受控节点渲染 | `tests/rich.test.mjs` |
+| 截图传输 | 分片发送一张大于单帧限制的合成 PNG，重启两端后从历史按需读取，校验图片内容一致 | `scripts/verify_device.py` |
 | 文字收发 | 中文、多行内容及表情原样投递。只返回对应轮次的最终正文。其他进程占用和忙碌状态不自动排队 | `scripts/verify_conversation.py` |
 | 单次审批 | 使用临时工作目录的只读命令触发真实 Codex 审批。通过公网中转传递拒绝决定，核对本轮记录和返回内容 | `scripts/verify_mobile.py` |
 | 文件变更 | 用协议事件验证路径、变更内容、审批过期和补丁变化后的撤回。真实 CLI 未触发文件变更审批 | `tests/conversation.test.mjs` |

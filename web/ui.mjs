@@ -1,11 +1,60 @@
+import { isInlineBitmap, renderRichText } from './rich.mjs'
+
 const phases = {
   unpaired: '未配对', pairing: '等待确认', connecting: '连接中',
   online: '已连接', offline: '已离线', error: '连接异常',
 }
 
+// 3 MiB of image bytes expands to 4 MiB of base64, excluding the data URL prefix.
+const maxBase64Length = 4 * 1024 * 1024
+
+async function prepareImage(file) {
+  if (!/^image\/(?:png|jpeg|webp)$/i.test(file.type)) {
+    throw Error('不支持此图片格式，请选择 PNG、JPEG 或 WebP 图片。')
+  }
+  const canvas = document.createElement('canvas')
+  let bitmap
+  try {
+    bitmap = await createImageBitmap(file)
+    const scale = Math.min(1, 2000 / Math.max(bitmap.width, bitmap.height))
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+    const context = canvas.getContext('2d')
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+    // Try the original format first to keep small PNG screenshots lossless.
+    const encode = (type, quality) => {
+      const src = canvas.toDataURL(type, quality)
+      return src.length - src.indexOf(',') - 1 <= maxBase64Length && isInlineBitmap(src) ? src : null
+    }
+    const original = encode(file.type, .92)
+    if (original) return original
+    context.globalCompositeOperation = 'destination-over'
+    context.fillStyle = '#fff'
+    context.fillRect(0, 0, canvas.width, canvas.height)
+    for (const quality of [.84, .7, .55]) {
+      const src = encode('image/jpeg', quality)
+      if (src) return src
+    }
+  } catch {
+    throw Error('图片读取失败，请重新选择一张 PNG、JPEG 或 WebP 图片。')
+  } finally {
+    bitmap?.close()
+    canvas.width = canvas.height = 0
+  }
+  throw Error('压缩后的图片仍超过 3 MiB，请裁剪后重新添加。')
+}
+
 export function mount(handlers) {
   const el = id => document.getElementById(id)
   const draft = el('draft')
+  const fileInput = el('attachment-file')
+  const preview = el('image-preview')
+  const previewImage = el('preview-image')
+  const imageRequests = new Map()
+  let imageObserver
+  let nextImageId = 0
+  let attachment
+  let pickerThread
   const imageInput = el('qr-image')
   const scanner = el('scanner')
   const camera = el('camera')
@@ -34,14 +83,71 @@ export function mount(handlers) {
     el(id + '-reason').textContent = text
   }
 
+  function composerBlock() {
+    if (view.phase === 'connecting') return '正在连接电脑，请等连接成功后再发送。'
+    if (!view.paired || view.phase !== 'online') return '电脑未连接。请保持电脑在线并打开 Codex，然后点「重新连接」。'
+    if (view.navigating || selection.loading) return '正在加载对话，请等加载完成后再发送。'
+    if (review) return '当前任务等待审批，请先在对话中处理审批请求，等任务结束后再发送。'
+    if (view.working) return '电脑正在处理上一条消息，请等本轮结束后再发送。'
+    if (isDevice() && !selection.thread) return projectHint() || '请先从对话列表选择或新建一个对话。'
+    return view.canSend ? '' : view.detail || '请等当前消息处理完成后再发送。'
+  }
+
+  function imageBlock() {
+    if (!view.images || !isDevice()) return '当前连接不支持图片。请更新电脑端 Cloud DOT，等任务完成后重启 Codex，再刷新手机页面。'
+    return ''
+  }
+
+  function attachBlock() {
+    if (attachment) return '每次可发送一张图片，请先移除或发送当前图片。'
+    return imageBlock() || (typeof globalThis.createImageBitmap !== 'function' ? '此浏览器无法处理图片，请更新浏览器后重试。' : '')
+  }
+
+  function sendBlock() {
+    if (!attachment) return draft.value.trim() ? '' : view.images ? '请先输入消息或添加图片。' : '请先输入消息。'
+    if (attachment.thread !== selection.thread?.id) return '对话已切换，请移除图片后重新添加。'
+    return imageBlock() || (attachment.src ? '' : '正在处理图片，请稍候，或移除图片后发送文字。')
+  }
+
   function refresh() {
-    let blocked = ''
-    if (!view.canSend) {
-      blocked = view.phase === 'connecting' ? '正在连接电脑，请等连接成功后再发送。'
-        : view.phase === 'online' ? (view.detail || '请等当前消息处理完成后再发送。')
-        : '电脑未连接。请保持电脑在线并打开 Codex，然后点「重新连接」。'
+    const blocked = composerBlock()
+    const attachReason = blocked || attachBlock()
+    reason('attach', attachReason)
+    el('attach').title = attachReason ? '' : '添加图片，也可以在输入框粘贴截图'
+    reason('send', blocked || sendBlock())
+  }
+
+  function clearAttachment() {
+    pickerThread = undefined
+    if (!attachment) return
+    attachment = undefined
+    el('attachment').hidden = true
+    el('preview-attachment').hidden = true
+    el('attachment-image').removeAttribute('src')
+    el('attachment-status').textContent = ''
+    refresh()
+  }
+
+  async function attachImage(file) {
+    const blocked = composerBlock() || attachBlock()
+    if (blocked) return toast(blocked)
+    const pending = attachment = { thread: selection.thread.id }
+    el('attachment').hidden = false
+    el('attachment-status').textContent = '正在处理图片…'
+    refresh()
+    try {
+      const src = await prepareImage(file)
+      if (attachment !== pending) return
+      pending.src = src
+      el('attachment-image').src = src
+      el('preview-attachment').hidden = false
+      el('attachment-status').textContent = '点图可预览，切换对话会移除图片。'
+      refresh()
+    } catch (error) {
+      if (attachment !== pending) return
+      clearAttachment()
+      toast(error.message)
     }
-    reason('send', blocked || (draft.value.trim() ? '' : '请先输入消息。'))
   }
 
   function render(next) {
@@ -75,6 +181,7 @@ export function mount(handlers) {
     const wasDevice = isDevice()
     const wasPaired = view.paired
     view = { ...next }
+    draft.placeholder = view.images ? '输入消息或粘贴截图…' : '给 Codex 发消息…'
     if ((wasPaired && !paired) || (wasDevice && !isDevice())) {
       clearNavigation()
       clearMessages()
@@ -94,11 +201,15 @@ export function mount(handlers) {
       if (phase !== 'online') review.stale = true
       refreshReview()
     }
+    for (const request of imageRequests.values()) request.refresh()
     refresh()
   }
 
   function clearMessages() {
     if (!isDevice()) hideApproval()
+    closePreview()
+    imageObserver?.disconnect()
+    imageRequests.clear()
     states.clear()
     el('messages').replaceChildren()
     el('empty').hidden = false
@@ -107,13 +218,131 @@ export function mount(handlers) {
     refresh()
   }
 
-  function messageItem({ id, side, text, state }) {
+  function closePreview() {
+    if (!preview.open) return
+    preview.close()
+    previewImage.removeAttribute('src')
+    previewImage.alt = ''
+  }
+
+  function onPreview({ src, alt }) {
+    if (!isInlineBitmap(src) || approval.open) return
+    previewImage.alt = alt || '对话图片'
+    previewImage.src = src
+    if (!preview.open) preview.showModal()
+  }
+
+  el('close-preview').onclick = preview.oncancel = closePreview
+  preview.onclick = event => { if (event.target === preview) closePreview() }
+
+  function messageImage({ id, alt, src, unavailable }) {
+    const container = document.createElement('div')
+    container.className = 'message-attachment'
+    const button = document.createElement('button')
+    const hint = document.createElement('span')
+    const title = alt || '对话图片'
+    button.type = 'button'
+    hint.setAttribute('role', 'tooltip')
+    hint.id = 'load-image-reason-' + ++nextImageId
+    container.append(button, hint)
+    let loading = false
+    let failed = ''
+
+    function placeholder(message) {
+      container.className = 'message-unavailable'
+      container.textContent = title + ' · ' + message
+    }
+
+    function show(value) {
+      const image = document.createElement('img')
+      image.alt = title
+      image.onerror = () => {
+        if (!container.isConnected) return
+        if (!id) return placeholder('无法显示，请在电脑上查看原图。')
+        failed = '无法显示图片。'
+        watch()
+      }
+      button.className = 'message-image'
+      button.setAttribute('aria-label', '放大查看' + title)
+      button.setAttribute('aria-haspopup', 'dialog')
+      button.setAttribute('aria-controls', 'image-preview')
+      button.setAttribute('aria-disabled', 'false')
+      button.onclick = () => onPreview({ src: value, alt: title })
+      hint.textContent = ''
+      button.replaceChildren(image)
+      image.src = value
+    }
+
+    function blocked() {
+      if (loading) return '图片正在加载，请稍候。'
+      if (view.phase !== 'online') return offlineReason()
+      if (view.navigating) return '正在加载对话，请等加载完成后查看图片。'
+      return imageBlock() || (typeof handlers.onImageLoad !== 'function' ? '此版本无法读取图片，请刷新页面后重试。' : '')
+    }
+
+    function refresh() {
+      const reason = blocked()
+      button.setAttribute('aria-disabled', String(Boolean(reason)))
+      hint.textContent = reason
+      button.textContent = loading ? '正在加载图片…' : failed ? failed + ' 点此重试' : '加载图片 · ' + title
+      if (reason || failed) imageObserver?.unobserve(button)
+      else imageObserver?.observe(button)
+    }
+
+    async function load() {
+      if (blocked() || !imageRequests.has(button)) return
+      loading = true
+      refresh()
+      try {
+        const value = await handlers.onImageLoad(id)
+        if (!imageRequests.has(button)) return
+        if (!isInlineBitmap(value)) throw Error('图片格式不受支持。')
+        imageRequests.delete(button)
+        show(value)
+      } catch (error) {
+        if (!imageRequests.has(button)) return
+        failed = error?.message || '图片加载失败。'
+        loading = false
+        refresh()
+      }
+    }
+
+    function watch() {
+      if (!imageObserver && globalThis.IntersectionObserver) {
+        imageObserver = new IntersectionObserver(entries => {
+          for (const entry of entries) {
+            if (entry.isIntersecting) imageRequests.get(entry.target)?.load()
+          }
+        }, { root: timeline, rootMargin: '120px 0px' })
+      }
+      loading = false
+      button.className = 'image-request'
+      button.removeAttribute('aria-label')
+      button.removeAttribute('aria-haspopup')
+      button.removeAttribute('aria-controls')
+      button.setAttribute('aria-describedby', hint.id)
+      button.onclick = load
+      imageRequests.set(button, { refresh, load })
+      refresh()
+    }
+
+    if (isInlineBitmap(src)) show(src)
+    else if (unavailable || !id) placeholder(typeof unavailable === 'string' ? unavailable : '图片不可用，请在电脑上查看。')
+    else watch()
+    return container
+  }
+
+  function messageItem({ id, side, text, state, images }) {
     const item = document.createElement('li')
-    const body = document.createElement('p')
+    const body = document.createElement('div')
     const label = document.createElement('small')
     item.className = side === 'me' || side === 'computer' ? side : 'system'
     body.dir = 'auto'
-    body.textContent = text
+    body.className = 'message-body'
+    renderRichText(body, text || '', { onPreview })
+    if (Array.isArray(images)) {
+      for (const image of images) if (image) body.append(messageImage(image))
+    }
     label.textContent = state || ''
     label.hidden = !state
     item.append(body, label)
@@ -155,6 +384,7 @@ export function mount(handlers) {
   }
 
   function clearNavigation() {
+    clearAttachment()
     clearTimeout(searchTimer)
     if (drawer.open) drawer.close()
     drafts.clear()
@@ -247,6 +477,8 @@ export function mount(handlers) {
     if (!isDevice()) return
     const oldId = selection.thread?.id
     if (oldId !== next.thread?.id) {
+      clearAttachment()
+      closePreview()
       if (oldId != null && draft.value) drafts.set(oldId, draft.value)
       draft.value = drafts.get(next.thread?.id) || ''
       drafts.delete(next.thread?.id)
@@ -291,7 +523,10 @@ export function mount(handlers) {
     }
     button.onclick = () => {
       if (!isDevice() || navigationReason()) return
-      if (handlers.onSelect(item.id) === true) drawer.close()
+      if (handlers.onSelect(item.id) === true) {
+        if (item.id !== selection.thread?.id) clearAttachment()
+        drawer.close()
+      }
     }
     info.id = 'thread-reason-' + rows.length
     info.setAttribute('role', 'tooltip')
@@ -378,7 +613,10 @@ export function mount(handlers) {
   el('create').onclick = () => {
     const selected = chosenProject()
     if (!isDevice() || !selected || navigationReason()) return
-    if (handlers.onCreate(selected.id) === true) drawer.close()
+    if (handlers.onCreate(selected.id) === true) {
+      clearAttachment()
+      drawer.close()
+    }
   }
   project.onchange = refreshNavigation
   filter.onchange = () => {
@@ -478,7 +716,9 @@ export function mount(handlers) {
       ? '请在 ' + new Date(data.expiresAt).toLocaleString('zh-CN', { hour12: false }) + ' 前处理' : ''
     el('review-scroll').scrollTop = 0
     el('review').hidden = false
+    closePreview()
     refreshReview()
+    refresh()
     if (drawer.open) drawer.close()
     if (!confirm.open) approval.showModal()
   }
@@ -486,6 +726,7 @@ export function mount(handlers) {
   function hideApproval() {
     if (!review) return
     review = null
+    refresh()
     if (approval.open) approval.close()
     el('review').hidden = true
     el('approval-fields').replaceChildren()
@@ -508,6 +749,7 @@ export function mount(handlers) {
   globalThis.addEventListener?.('pagehide', () => {
     suspended = true
     clearTimeout(searchTimer)
+    closePreview()
     if (drawer.open) drawer.close()
     hideApproval()
   })
@@ -542,12 +784,51 @@ export function mount(handlers) {
     handlers.onDisconnect()
   }
   el('retry').onclick = () => handlers.onRetry()
+  el('attach').onclick = () => {
+    const blocked = composerBlock() || attachBlock()
+    if (blocked) return toast(blocked)
+    pickerThread = selection.thread.id
+    fileInput.click()
+  }
+  fileInput.onchange = () => {
+    const file = fileInput.files?.[0]
+    fileInput.value = ''
+    const thread = pickerThread
+    pickerThread = undefined
+    if (!file) return
+    if (!thread || thread !== selection.thread?.id) return toast('对话已切换，请在当前对话重新添加图片。')
+    return attachImage(file)
+  }
+  draft.onpaste = event => {
+    const clipboard = event.clipboardData
+    const files = Array.from(clipboard?.files || []).filter(file => file.type.startsWith('image/'))
+    if (!files.length) {
+      for (const item of clipboard?.items || []) {
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const file = item.getAsFile()
+          if (file) files.push(file)
+        }
+      }
+    }
+    if (!files.length) return
+    event.preventDefault()
+    if (files.length > 1) return toast('每次可发送一张图片，请只粘贴一张截图。')
+    return attachImage(files[0])
+  }
+  el('preview-attachment').onclick = () => {
+    if (attachment?.src) onPreview({ src: attachment.src, alt: '待发送图片' })
+  }
+  el('remove-attachment').onclick = () => {
+    clearAttachment()
+    draft.focus({ preventScroll: true })
+  }
   draft.oninput = refresh
   el('composer').onsubmit = event => {
     event.preventDefault()
     const text = draft.value
-    if (!view.paired || !view.canSend || !text.trim()) return
-    if (handlers.onSend(text) === true) {
+    if (composerBlock() || sendBlock()) return
+    if (handlers.onSend(text, attachment?.src) === true) {
+      clearAttachment()
       draft.value = ''
       draft.focus({ preventScroll: true })
     }

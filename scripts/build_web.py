@@ -9,7 +9,7 @@ def build(destination):
     root = Path(__file__).resolve().parents[1]
     assets = [
         "index.html", "style.css", "devices.svg", "app.mjs", "ui.mjs", "phone.mjs",
-        "scanner.mjs", "vendor/jsQR.js", "vendor/jsqr.LICENSE.txt",
+        "scanner.mjs", "rich.mjs", "rich.css", "vendor/jsQR.js", "vendor/jsqr.LICENSE.txt",
     ]
     files = {name: root / "web" / name for name in assets}
     files["link.mjs"] = root / "plugins/cloud-dot/link.mjs"

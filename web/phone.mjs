@@ -1,4 +1,4 @@
-import { connect, credentials, parseInvite, secret } from './link.mjs';
+import { connect, credentials, isImage, parseInvite, secret } from './link.mjs';
 
 const failures = {
   thread_in_use:'当前对话由其他 Codex 进程占用，消息未投递。请等电脑端结束本轮并释放对话后再试。',
@@ -9,6 +9,9 @@ const failures = {
   no_reply:'本轮没有可显示的最终文本，请查看电脑端。',
   thread_unavailable:'这条对话已不可用，请打开对话列表重新选择。',
   history_failed:'暂时无法读取历史，请重新选择这条对话。',
+  image_unavailable:'这张图片暂时不可用，请重新打开对话再试。',
+  invalid_image:'截图未发送。请使用不超过 3 MB 的 PNG、JPEG 或 WebP 图片。',
+  invalid_input:'未发送，请检查文字和图片后重试。',
   list_changed:'列表已更新，请刷新后继续。',
   project_unavailable:'这个项目已不可用，请刷新后重新选择。',
   create_failed:'未能新建对话，请确认电脑上的项目仍然可用。',
@@ -20,6 +23,53 @@ export function createPhone({ origin, ui, store, socket }) {
   let channel, client, challenge, pairing, saved, phase = 'unpaired', code;
   let generation = 0, timer, pending, busy = false, connected = false;
   let approval, approvalTimer;
+  let imageSupport = false, fetching = null;
+  const imageQueue = new Map();
+
+  function cancelImages() {
+    clearTimeout(fetching?.timer);
+    fetching = null;
+    for (const job of imageQueue.values()) job.reject(new Error('图片加载已取消，请在原对话中重试。'));
+    imageQueue.clear();
+  }
+
+  function finishImage(data) {
+    const job = fetching;
+    if (!job || job.id !== data.id) return false;
+    clearTimeout(job.timer);
+    fetching = null;
+    imageQueue.delete(job.imageId);
+    if (data.type === 'image_result' && data.threadId === selected?.id &&
+        job.threadId === data.threadId && job.imageId === data.imageId && isImage(data.image)) {
+      job.resolve(data.image);
+    } else job.reject(new Error(failures[data.reason] || failures.image_unavailable));
+    pumpImages();
+    return true;
+  }
+
+  function pumpImages() {
+    if (fetching || !imageQueue.size) return;
+    const job = imageQueue.values().next().value;
+    fetching = job;
+    const {id, threadId, imageId} = job;
+    const failed = () => finishImage({ id, reason: 'image_unavailable' });
+    job.timer = setTimeout(failed, 60000);
+    send({type:'image_get', id, threadId, imageId}).catch(failed);
+  }
+
+  function loadImage(imageId) {
+    if (!imageSupport || !connected || !selected || !imageId || lockNotice) {
+      return Promise.reject(new Error('图片暂时无法读取，请检查电脑连接后重试。'));
+    }
+    const cached = imageQueue.get(imageId);
+    if (cached) return cached.result;
+    const job = {id: crypto.randomUUID(), imageId, threadId: selected.id};
+    job.result = new Promise((resolve, reject) => { Object.assign(job,{resolve,reject}); });
+    imageQueue.set(imageId, job);
+    pumpImages();
+    return job.result;
+  }
+
 
   const scope = 'device-v1';
   let seq = 0, selected = null, pref, lockNotice = false;
@@ -81,6 +131,7 @@ export function createPhone({ origin, ui, store, socket }) {
       listing = { id, timer, more: extra.more };
       publishCatalog();
     } else {
+      if (type !== 'older') cancelImages();
       switching = { id, timer, type };
       publishThread();
       render('online', type === 'create' ? '正在新建对话…' : '正在加载对话…');
@@ -105,6 +156,7 @@ export function createPhone({ origin, ui, store, socket }) {
     const type = switching.type;
     clearTimeout(switching.timer);
     switching = null;
+    if (type !== 'older') cancelImages();
     selected = remember(data.thread);
     pref = selected.id;
     older = data.more;
@@ -136,12 +188,14 @@ export function createPhone({ origin, ui, store, socket }) {
     if (isDevice() && phase === 'online' && !detail && !selected && !navigating) {
       detail = '请从对话列表选择项目和对话，或新建对话。';
     }
-    ui.render({ phase, detail, code, device: isDevice() && !lockNotice, navigating,
+    ui.render({ phase, detail, code, images: imageSupport, device: isDevice() && !lockNotice, navigating,
       working, paired: Boolean(saved), canSend: Boolean(saved) &&
       phase === 'online' && connected && !working && !navigating && (!isDevice() || !!selected) });
   }
 
   function lost() {
+    imageSupport = false;
+    cancelImages();
     clearApproval();
     cancelNavigation();
     seq = 0;
@@ -202,7 +256,7 @@ export function createPhone({ origin, ui, store, socket }) {
           client = crypto.randomUUID();
           challenge = data.challenge;
           if (pairing) await send({ type: 'pair', scope, secret: pairing.next });
-          else await send({ type: 'hello', scope: saved?.scope });
+          else await send({ type: 'hello', scope: saved?.scope, images: isDevice() });
           return;
         }
         if (!client || data.client !== client || data.challenge !== challenge) return;
@@ -225,6 +279,8 @@ export function createPhone({ origin, ui, store, socket }) {
           return;
         }
         if (data.type === 'locked') {
+          cancelImages();
+          imageSupport = false;
           lockNotice = true;
           connected = false;
           cancelNavigation(true);
@@ -234,6 +290,7 @@ export function createPhone({ origin, ui, store, socket }) {
         }
         if (data.type === 'ready') {
           if (isDevice() !== (data.scope === scope)) return reset('授权范围不一致，请重新配对。');
+          imageSupport = isDevice() && data.images === true;
           connected = true;
           lockNotice = false;
           if (pending && !data.busy) pending = null;
@@ -248,6 +305,7 @@ export function createPhone({ origin, ui, store, socket }) {
           return;
         }
         if (!connected) return;
+        if ((data.type === 'image_result' || data.type === 'failed') && finishImage(data)) return;
         if (data.type === 'result') return receivePage(data);
         if (data.type === 'failed' && data.id !== pending) return failure(data.id, data.reason);
         if (data.type === 'approval') {
@@ -280,7 +338,7 @@ export function createPhone({ origin, ui, store, socket }) {
         } else if (data.type === 'reply' || data.type === 'failed') {
           if (data.type === 'reply') {
             ui.updateMessage(pending, '已送达');
-            ui.addMessage({ side: 'computer', text: data.text });
+            ui.addMessage({ side: 'computer', text: data.text, images: data.images });
           } else ui.updateMessage(pending, failures[data.reason] || uncertain);
           pending = null;
           if (isDevice() && data.type === 'reply') list(catalog.query);
@@ -312,14 +370,18 @@ export function createPhone({ origin, ui, store, socket }) {
     }
   }
 
-  function submit(text) {
-    if (!text.trim() || phase !== 'online' || !connected || pending || busy || switching || approval || (isDevice() && !selected)) return false;
+  function submit(text, image) {
+    if (image == null) image = undefined;
+    if (image && !imageSupport) { ui.toast('电脑端需要更新并重新连接，才能发送图片。'); return false; }
+    if (image !== undefined && !isImage(image)) { ui.toast(failures.invalid_image); return false; }
+    if ((!text.trim() && !image) || phase !== 'online' || !connected || pending || busy || switching || approval || (isDevice() && !selected)) return false;
     if (text.length > 8000) { ui.toast('单条消息最多 8000 个字符，请分开发送。'); return false; }
     const id = crypto.randomUUID();
     pending = id;
-    ui.addMessage({id, side:'me', text, state:'发送中'});
+    ui.addMessage({ id, side:'me', text, state: image ? '正在发送图片…' : '发送中',
+      images: image ? [{src:image, alt:'所发截图'}] : undefined });
     render('online', '等待本轮回复…');
-    send({type:'message', id, text, threadId:selected?.id}).catch(() => {
+    send({type:'message', id, text, image, threadId:selected?.id}).catch(() => {
       if (pending !== id) return;
       pending = null;
       ui.updateMessage(id, uncertain);
@@ -339,7 +401,7 @@ export function createPhone({ origin, ui, store, socket }) {
       if (saved) attach();
       else render('unpaired');
     },
-    pair, submit, retry: attach,
+    pair, submit, loadImage, retry: attach,
     search: query => list(query),
     more: () => list(catalog.query, true),
     select: threadId => request('select', {threadId}),

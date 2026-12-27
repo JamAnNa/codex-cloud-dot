@@ -3,6 +3,7 @@ import WebSocket from './vendor/ws/wrapper.mjs';
 import qrcode from './vendor/qrcode.mjs';
 import { connect, credentials, qrPayload, secret } from './link.mjs';
 import { deviceView, problem } from './device-view.mjs';
+import { validImage } from './media.mjs';
 import { validId } from './wake.mjs';
 
 const inviteLife = 180000;
@@ -26,6 +27,7 @@ export async function startPairing(threadId, { store, createCatalog, restored, e
   let bindingId = restored?.bindingId;
   let channel, candidate, challenge, client, online = false, timer, pending;
   let monitor, pairedElsewhere = false, approvalInProgress = false, lastSequence = 0;
+  let imageSupport = false;
   const isCurrent = () => store.isCurrent(bindingId);
   async function account() {
     try {
@@ -174,7 +176,7 @@ export async function startPairing(threadId, { store, createCatalog, restored, e
     const allowed = ['thread_in_use', 'thread_busy', 'host_unavailable', 'resume_failed',
       'turn_failed', 'interrupted', 'no_reply', 'aborted', 'unconfirmed', 'account_changed',
       'thread_unavailable', 'history_failed', 'create_failed', 'invalid_input', 'list_changed',
-      'project_unavailable', 'device_store_unavailable'];
+      'project_unavailable', 'device_store_unavailable', 'image_unavailable', 'invalid_image'];
     notify({ type: 'failed', id, reason: allowed.includes(error?.code) ? error.code : 'unconfirmed' });
   }
 
@@ -190,9 +192,28 @@ export async function startPairing(threadId, { store, createCatalog, restored, e
     } catch (error) { if (token === challenge) fail(packet.id, error); }
   }
 
+  async function readImage({ id, imageId, threadId }) {
+    if (!validId(id)) return;
+    const token = challenge;
+    try {
+      if (!imageSupport) throw problem('image_unavailable');
+      const image = await view.image(threadId, imageId);
+      if (!validImage(image)) throw problem('image_unavailable');
+      if (await isCurrent() && token === challenge && view.selected === threadId && online) {
+        await channel.send({ type: 'image_result', id, threadId, imageId, image, challenge, client });
+      }
+    } catch {
+      if (token === challenge) fail(id, problem('image_unavailable'));
+    }
+  }
+
   function handleMessage(packet) {
-    const { id, text } = packet;
-    if (!validId(id) || typeof text !== 'string' || !text.trim() || text.length > 8000) return;
+    const { id, text, image } = packet;
+    if (!validId(id)) return;
+    if (image !== undefined && (!imageSupport || !validImage(image))) return fail(id, problem('invalid_image'));
+    if (typeof text !== 'string' || (!text.trim() && !image) || text.length > 8000) {
+      return fail(id, problem('invalid_input'));
+    }
     if (seen.has(id)) return;
     if (pending) { notify({ type: 'failed', id, reason: 'thread_busy' }); return; }
     if (!validId(packet.threadId) || packet.threadId !== view.selected) return fail(id, problem('thread_unavailable'));
@@ -202,6 +223,7 @@ export async function startPairing(threadId, { store, createCatalog, restored, e
     Promise.resolve().then(() => {
       if (deadline.signal.aborted) throw problem('aborted');
       return view.send(packet.threadId, text, {
+        image,
         signal: deadline.signal,
         onApproval: requestApproval,
         onStatus: state => notify({ type: 'status', id, state })
@@ -210,8 +232,10 @@ export async function startPairing(threadId, { store, createCatalog, restored, e
       if (deadline.signal.aborted || !await isCurrent()) return;
       await account();
       const max = 9500;
-      const reply = answer.length > max ? answer.slice(0, max) + '\n\n（较长的回复已截断，全文请在电脑上查看。）' : answer;
-      notify({ type: 'reply', id, text: reply });
+      const body = typeof answer === 'string' ? answer : answer.text || '';
+      const images = imageSupport ? answer.images : undefined;
+      const reply = body.length > max ? body.slice(0, max) + '\n\n（较长的回复已截断，全文请在电脑上查看。）' : body;
+      notify({ type: 'reply', id, text: reply || (images?.length ? '' : '收到图片，请刷新手机页面查看。'), images });
     }).catch(error => fail(id, error)).finally(() => {
       for (const item of approvals.values()) item.end();
       pending = null;
@@ -224,6 +248,7 @@ export async function startPairing(threadId, { store, createCatalog, restored, e
     function reset(connected) {
       online = false;
       client = challenge = null;
+      imageSupport = false;
       lastSequence = 0;
       seen.clear();
       candidate = null;
@@ -260,9 +285,10 @@ export async function startPairing(threadId, { store, createCatalog, restored, e
         if (packet.type === 'hello' && !client && packet.scope === scope) {
           client = packet.client;
           online = true;
+          imageSupport = packet.images === true;
           try { await account(); }
           catch { notify({ type: 'locked' }); return; }
-          notify({ type: 'ready', busy: Boolean(pending), scope, active: view.selected });
+          notify({ type: 'ready', busy: Boolean(pending), scope, active: view.selected, images: imageSupport });
           showNextApproval();
           return;
         }
@@ -273,6 +299,7 @@ export async function startPairing(threadId, { store, createCatalog, restored, e
         try { await account(); }
         catch { notify({ type: 'locked' }); return; }
         if (['catalog','select','older','create'].includes(packet.type)) return navigate(packet);
+        if (packet.type === 'image_get') return readImage(packet);
         if (packet.type === 'decision' && ['accept', 'decline'].includes(packet.choice)) {
           const first = approvals.values().next().value;
           if (!first || first.packet.id !== packet.id || Date.now() >= first.packet.expiresAt) return;

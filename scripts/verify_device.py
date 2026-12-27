@@ -19,6 +19,7 @@ import {setTimeout as wait} from 'node:timers/promises';
 import {createInterface} from 'node:readline';
 import assert from 'node:assert/strict';
 const {createPhone}=await import(process.env.MOBILE_MODULE);
+const {screenshot}=await import(process.env.DOT_PICTURE);
 const {decodeQR}=await import(process.env.DOT_QR);
 const {default: WS}=await import(process.env.TEST_WS);
 const origin='https://dot.edai.work';
@@ -69,7 +70,9 @@ try{
   assert.ok(fresh!==a&&selected.thread.projectId===project);
   assert.ok(saved.lastThread===fresh);
   assert.equal(messages.length,0);
-  assert.ok(app.submit('from paired mobile'));
+  assert.ok(state.images);
+  const picture=screenshot();
+  assert.ok(app.submit('from paired mobile',picture));
   await until(()=>state.canSend&&messages.at(-1)?.text==='fixture reply 3','reply');
   await until(()=>!catalog.loading,'refreshed');
   assert.ok(catalog.threads.some(t=>t.id===fresh));
@@ -83,7 +86,10 @@ try{
   await app.init();
   Date.now=before;
   await until(()=>state?.canSend&&selected?.thread?.id===fresh,'restore without scanning');
-  assert.ok(messages.some(x=>x.text==='from paired mobile'));
+  const original=messages.find(x=>x.text==='from paired mobile');
+  assert.ok(original?.images?.length===1 && original.images[0].id);
+  const restored=await app.loadImage(original.images[0].id);
+  assert.ok(restored===picture,'Attachment changed across a restart');
   console.log('restored');
   await read();
   await until(()=>saved===null&&!state.paired,'revoked on computer');
@@ -171,6 +177,7 @@ def main():
                 qr, control = open_panel(panel)
                 wait_host(setup, True)
                 env = dict(options["env"], MOBILE_MODULE=(Path(stage) / "phone.mjs").as_uri(),
+                           DOT_PICTURE=(ROOT / "tests/fixture-image.mjs").as_uri(),
                            DOT_QR=(ROOT / "tests/decode-qr.mjs").as_uri(),
                            TEST_WS=(PLUGIN / "vendor/ws/wrapper.mjs").as_uri())
                 phone = subprocess.Popen(["node", "--input-type=module", "-e", PROBE],
@@ -211,7 +218,7 @@ def main():
                 wait_host(setup, True)
                 send("continue")
                 check(inbox.get(timeout=40) == "restored", "Persistent device pairing failed")
-                print("New connector and new phone instance resumed without an expiry", flush=True)
+                print("Restored connector, conversation and exact screenshot after restart", flush=True)
                 tool(restarted, "cloud_dot_unpair", confirm=True)
                 send("continue")
                 check(inbox.get(timeout=30) == "revoked", "Revocation failed")

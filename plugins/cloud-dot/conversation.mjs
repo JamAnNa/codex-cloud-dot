@@ -6,6 +6,7 @@ import { Duplex } from 'node:stream';
 import WebSocket from './vendor/ws/wrapper.mjs';
 import { command, localOptions } from './host.mjs';
 import { validId } from './wake.mjs';
+import { validImage } from './media.mjs';
 
 function failure(code) {
   return Object.assign(new Error(code), { code });
@@ -77,8 +78,13 @@ export function openProxy() {
   return { ws, close };
 }
 
+function validate(threadId, text, image) {
+  if (image !== undefined && !validImage(image)) throw failure('invalid_image');
+  if (!validId(threadId) || typeof text !== 'string' || (!text.trim() && !image)) throw failure('invalid_input');
+}
+
 export async function sendTurn(threadId, text, options = {}) {
-  if (!validId(threadId) || !present(text)) throw failure('invalid_input');
+  validate(threadId, text, options.image);
   if (options.signal?.aborted) throw failure('aborted');
   const proxy = openProxy();
   try {
@@ -89,14 +95,17 @@ export async function sendTurn(threadId, text, options = {}) {
 }
 
 // Only the creator can stream the initial reply for an unsaved thread.
-export async function sendConnectedTurn(ws, threadId, text, { signal, onStatus, onApproval } = {}, mode = 'resume') {
-  if (!validId(threadId) || !present(text)) throw failure('invalid_input');
+export async function sendConnectedTurn(ws, threadId, text,
+  { signal, onStatus, onApproval, image, onImage } = {}, mode = 'resume') {
+  validate(threadId, text, image);
   if (signal?.aborted) throw failure('aborted');
   const home = localOptions.env.CODEX_HOME;
   const clientId = randomUUID();
   const requestId = stage => mode === 'initialize' ? stage : clientId + '/' + stage;
   return new Promise((resolve, reject) => {
-    let done = false, sent = false, turnId, answer, matched = false, lastStatus;
+    let done = false, sent = false, turnId, answer, matched = false, lastStatus, generated = false;
+    let fileEnvironment;
+    const media = [];
     let expected = mode === 'initialize' ? 1 : mode === 'new' ? 3 : 2;
     const early = [];
     const items = new Map(), approvals = new Map(), seen = new Set();
@@ -174,8 +183,10 @@ export async function sendConnectedTurn(ws, threadId, text, { signal, onStatus, 
 
     function start() {
       sent = true;
+      const input = text.trim() ? [{ type: 'text', text }] : [];
+      if (image) input.push({ type: 'image', url: image });
       send('turn/start', {
-        threadId, clientUserMessageId: clientId, input: [{ type: 'text', text }]
+        threadId, clientUserMessageId: clientId, input
       }, requestId(3));
     }
 
@@ -256,18 +267,29 @@ export async function sendConnectedTurn(ws, threadId, text, { signal, onStatus, 
           if (item.clientId !== clientId) return finish('unconfirmed');
           matched = true;
         }
+        if (onImage && (item.type === 'imageView' || item.type === 'imageGeneration')) {
+          if (item.type === 'imageGeneration' && item.status === 'completed' && !item.failure) generated = true;
+          media.push(item);
+        }
         if (item.type !== 'agentMessage') return;
         // Some providers omit phase. Only consider the last completed
         // assistant item and never return deltas, commentary or tool data.
         const terminal = item.phase == null || item.phase === 'final_answer';
         const display = item.moderation?.display?.mode;
+        fileEnvironment = item.fileEnvironment;
         answer = terminal && !item.delivery && !item.moderation?.moderated &&
-          (!display || display === 'show') ? item.text : undefined;
+          (!display || display === 'show') ? item.text : null;
       } else if (params.turn?.id === turnId) {
         if (params.turn.status === 'interrupted') return finish('interrupted');
         if (params.turn.status !== 'completed') return finish('turn_failed');
         if (!matched) return finish('unconfirmed');
-        finish(typeof answer === 'string' && answer.trim() ? null : 'no_reply');
+        if (answer === null || (!generated && !present(answer))) return finish('no_reply');
+        for (const item of media) {
+          if (item.type === 'imageView' && fileEnvironment && fileEnvironment.environmentId !== 'local') continue;
+          onImage(item);
+        }
+        answer ??= '';
+        finish();
       }
     }
 
