@@ -1,9 +1,23 @@
 // Included in the same ES module as the official MCP Apps SDK and mountPairing.
-const app = new CloudDotMcp.App({ name: 'Cloud DOT', version: '1.12.11' }, {});
+const app = new CloudDotMcp.App({ name: 'Cloud DOT', version: '1.12.13' }, {});
 let dispose, panelToken, finished = false;
 
+let activeTheme;
+let appliedVariables = [];
 function theme(context) {
-  if (['dark', 'light'].includes(context?.theme)) document.documentElement.dataset.theme = context.theme;
+  const next = context?.theme;
+  const variables = context?.styles?.variables;
+  const changed = (next === 'dark' || next === 'light') && next !== activeTheme;
+  if (changed) {
+    activeTheme = next;
+    CloudDotMcp.applyDocumentTheme(next);
+  }
+  // A theme-only notification must not leave the previous palette in place.
+  if (changed || context?.styles) {
+    for (const key of appliedVariables) document.documentElement.style.removeProperty(key);
+    appliedVariables = Object.keys(variables ?? {});
+    if (variables) CloudDotMcp.applyHostStyleVariables(variables);
+  }
 }
 
 async function callPanel(action, code) {
