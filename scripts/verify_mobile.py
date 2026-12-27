@@ -51,7 +51,7 @@ try{
   if(view.canSend || selected || !app.select(thread))throw Error('selection failed');
   await until(()=>view?.canSend && selected?.id===thread,'selection timeout');
   if(!app.submit('测试消息：仅验证审批'))throw Error('send failed');
-  await until(()=>approval || view.canSend,'no mobile approval');
+  await until(()=>approval || !view.working,'no mobile approval');
   if(approval?.kind!=='command'||!approval.command.includes('Get-Location')||
        relative(approval.cwd,process.cwd())) throw Error('unexpected fixture details');
   await app.decide(approval.id,'decline');

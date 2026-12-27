@@ -31,9 +31,10 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
   let catalog = createCatalog({ signal: deadline.signal, expectedIdentity: owner });
   let view = deviceView(catalog, threadId);
   let bindingId = restored?.bindingId;
-  let channel, candidate, challenge, client, online = false, timer, pending;
+  let channel, candidate, challenge, client, online = false, timer;
   let monitor, pairedElsewhere = false, approvalInProgress = false, lastSequence = 0;
-  let imageSupport = false;
+  let imageSupport = false, perThread = false;
+  const tasks = new Map();
   const isCurrent = () => store.isCurrent(bindingId);
   async function account() {
     try {
@@ -90,6 +91,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
     deadline.abort();
     clearInterval(monitor);
     view.close();
+    tasks.clear();
     for (const item of approvals.values()) item.end();
     clearTimeout(timer);
     const old = channel;
@@ -108,18 +110,39 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
     channel.send({ ...payload, challenge, client }).catch(() => {});
   }
 
+  function firstApproval(threadId) {
+    for (const entry of approvals.values()) if (entry.packet.threadId === threadId) return entry;
+  }
+
+  function taskState(task) {
+    const { threadId, id, state, followId } = task;
+    const reviewing = Boolean(firstApproval(threadId));
+    return { threadId, id, state, followId, reviewing, canSteer: Boolean(task.steer && !reviewing && !followId) };
+  }
+
+  function notifyReady() {
+    notify({ type: 'ready', busy: tasks.size > 0, scope, active: view.selected, images: imageSupport,
+      perThread, tasks: perThread ? Array.from(tasks.values(), taskState) : undefined });
+  }
+
+  function report(task, state) {
+    if (tasks.get(task.threadId) !== task) return;
+    if (state) task.state = state;
+    if (perThread || task.threadId === view.selected) notify({ type: 'status', ...taskState(task) });
+  }
+
   function showNextApproval() {
-    const entry = approvals.values().next().value;
+    const entry = firstApproval(view.selected);
     if (entry) notify(entry.packet);
   }
 
-  function requestApproval(details, signal) {
+  function requestApproval(task, details, signal) {
     if (signal.aborted || deadline.signal.aborted) return Promise.reject(Error('cancelled'));
     const id = randomUUID();
-    const packet = { type: 'approval', id, details, expiresAt: Date.now() + 180000 };
+    const packet = { type: 'approval', id, threadId: task.threadId, messageId: task.id, details, expiresAt: Date.now() + 180000 };
     // Only show complete requests. A partial diff cannot be safely approved.
     if (Buffer.byteLength(JSON.stringify(packet)) > 63000) {
-      notify({ type: 'status', id: pending, state: 'desktop_only' });
+      report(task, 'desktop_only');
       return Promise.reject(Error('desktop_only'));
     }
     return new Promise((resolve, reject) => {
@@ -129,14 +152,16 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
         if (!approvals.delete(id)) return;
         clearTimeout(timer);
         signal.removeEventListener('abort', cancel);
-        notify({ type: 'approval_end', id, submitted: Boolean(choice) });
+        notify({ type: 'approval_end', id, threadId: task.threadId, submitted: Boolean(choice) });
         if (choice) resolve(choice);
         else reject(Error('cancelled'));
-        showNextApproval();
+        report(task);
+        if (task.threadId === view.selected) showNextApproval();
       }
       approvals.set(id, { packet, end });
       signal.addEventListener('abort', cancel, { once: true });
-      if (approvals.size === 1) showNextApproval();
+      report(task);
+      if (task.threadId === view.selected && firstApproval(task.threadId)?.packet === packet) showNextApproval();
     });
   }
 
@@ -178,22 +203,23 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
     return state();
   }
 
-  function fail(id, error) {
-    const allowed = ['thread_in_use', 'thread_busy', 'host_unavailable', 'resume_failed',
+  function fail(id, error, threadId) {
+    const allowed = ['thread_in_use', 'thread_busy', 'steer_failed', 'host_unavailable', 'resume_failed',
       'turn_failed', 'interrupted', 'no_reply', 'aborted', 'unconfirmed', 'account_changed',
       'thread_unavailable', 'history_failed', 'create_failed', 'invalid_input', 'list_changed',
       'project_unavailable', 'device_store_unavailable', 'image_unavailable', 'invalid_image'];
-    notify({ type: 'failed', id, reason: allowed.includes(error?.code) ? error.code : 'unconfirmed' });
+    notify({ type: 'failed', id, threadId, reason: allowed.includes(error?.code) ? error.code : 'unconfirmed' });
   }
 
   async function navigate(packet) {
     if (!validId(packet.id)) return;
-    if (pending && packet.type !== 'catalog') return fail(packet.id, problem('thread_busy'));
+    if (!perThread && tasks.size && packet.type !== 'catalog') return fail(packet.id, problem('thread_busy'));
     const token = challenge;
     try {
       const result = await view.navigate(packet);
       if (await isCurrent() && token === challenge) {
         notify({ type: 'result', id: packet.id, ...result });
+        if (packet.type === 'select') showNextApproval();
       }
     } catch (error) { if (token === challenge) fail(packet.id, error); }
   }
@@ -213,39 +239,84 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
     }
   }
 
-  function handleMessage(packet) {
-    const { id, text, image } = packet;
-    if (!validId(id)) return;
-    if (image !== undefined && (!imageSupport || !validImage(image))) return fail(id, problem('invalid_image'));
-    if (typeof text !== 'string' || (!text.trim() && !image) || text.length > 8000) {
-      return fail(id, problem('invalid_input'));
+  // A follow-up names its original message. Never turn a late follow-up into a new task.
+  async function append(task, { id, text, image }) {
+    task.followId = id;
+    report(task);
+    try {
+      await task.steer(text, image);
+      if (await isCurrent()) notify({ type: 'steered', id, threadId: task.threadId });
+    } catch (error) {
+      fail(id, error, task.threadId);
+    } finally {
+      task.followId = null;
+      report(task);
     }
-    if (seen.has(id)) return;
-    if (pending) { notify({ type: 'failed', id, reason: 'thread_busy' }); return; }
-    if (!validId(packet.threadId) || packet.threadId !== view.selected) return fail(id, problem('thread_unavailable'));
-    seen.add(id);
-    pending = id;
-    notify({ type: 'status', id, state: 'accepted' });
-    Promise.resolve().then(() => {
-      if (deadline.signal.aborted) throw problem('aborted');
-      return view.send(packet.threadId, text, {
+  }
+
+  async function run(task, text, image) {
+    const { id, threadId } = task;
+    let result;
+    try {
+      const answer = await view.send(threadId, text, {
         image,
         signal: deadline.signal,
-        onApproval: requestApproval,
-        onStatus: state => notify({ type: 'status', id, state })
+        allowSteer: perThread,
+        onSteerReady(steer) {
+          task.steer = steer;
+          report(task);
+        },
+        onApproval: (details, signal) => requestApproval(task, details, signal),
+        onStatus: state => report(task, state)
       });
-    }).then(async answer => {
       if (deadline.signal.aborted || !await isCurrent()) return;
       await account();
       const max = 9500;
       const body = typeof answer === 'string' ? answer : answer.text || '';
       const images = imageSupport ? answer.images : undefined;
       const reply = body.length > max ? body.slice(0, max) + '\n\n（较长的回复已截断，全文请在电脑上查看。）' : body;
-      notify({ type: 'reply', id, text: reply || (images?.length ? '' : '收到图片，请刷新手机页面查看。'), images });
-    }).catch(error => fail(id, error)).finally(() => {
-      for (const item of approvals.values()) item.end();
-      pending = null;
-    });
+      result = { type: 'reply', id, threadId, text: reply || (images?.length ? '' : '收到图片，请刷新手机页面查看。'), images };
+    } catch (error) {
+      result = { error: error || problem('unconfirmed') };
+    } finally {
+      task.steer = null;
+      if (task.followId) await task.follow;
+      tasks.delete(threadId);
+      for (const entry of approvals.values()) if (entry.packet.messageId === id) entry.end();
+    }
+    if (!perThread && threadId !== view.selected) {
+      // An older phone can only have one foreground request. Never relay another thread's text.
+      if (!tasks.size) notifyReady();
+      return;
+    }
+    if (result.error) {
+      fail(id, result.error, threadId);
+      // Legacy clients that reloaded without a message ID cannot match this failure.
+      if (!perThread && !tasks.size && task.session !== client) notifyReady();
+    } else notify(result);
+  }
+
+  function handleMessage(packet) {
+    const { id, threadId, text, image } = packet;
+    if (!validId(id) || seen.has(id)) return;
+    if (image !== undefined && (!imageSupport || !validImage(image))) return fail(id, problem('invalid_image'), threadId);
+    if (typeof text !== 'string' || (!text.trim() && !image) || text.length > 8000) {
+      return fail(id, problem('invalid_input'), threadId);
+    }
+    if (!validId(threadId) || threadId !== view.selected) return fail(id, problem('thread_unavailable'), threadId);
+    seen.add(id);
+    const active = tasks.get(threadId);
+    if (packet.type === 'steer') {
+      if (!perThread || !active?.steer || active.id !== packet.parentId ||
+          active.followId || firstApproval(threadId)) return fail(id, problem('steer_failed'), threadId);
+      active.follow = append(active, packet);
+      return;
+    }
+    if (active || (!perThread && tasks.size)) return fail(id, problem('thread_busy'), threadId);
+    const task = { id, threadId, session: client, state: 'accepted' };
+    tasks.set(threadId, task);
+    report(task);
+    void run(task, text, image);
   }
 
   function attach(identity) {
@@ -254,7 +325,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
     function reset(connected) {
       online = false;
       client = challenge = null;
-      imageSupport = false;
+      imageSupport = perThread = false;
       lastSequence = 0;
       seen.clear();
       candidate = null;
@@ -292,9 +363,10 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
           client = packet.client;
           online = true;
           imageSupport = packet.images === true;
+          perThread = packet.perThread === true;
           try { await account(); }
           catch { notify({ type: 'locked' }); return; }
-          notify({ type: 'ready', busy: Boolean(pending), scope, active: view.selected, images: imageSupport });
+          notifyReady();
           showNextApproval();
           return;
         }
@@ -307,11 +379,12 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
         if (['catalog','select','older','create'].includes(packet.type)) return navigate(packet);
         if (packet.type === 'image_get') return readImage(packet);
         if (packet.type === 'decision' && ['accept', 'decline'].includes(packet.choice)) {
-          const first = approvals.values().next().value;
+          if (perThread && packet.threadId !== view.selected) return;
+          const first = firstApproval(view.selected);
           if (!first || first.packet.id !== packet.id || Date.now() >= first.packet.expiresAt) return;
           first.end(packet.choice);
         }
-        if (packet.type === 'message') handleMessage(packet);
+        if (packet.type === 'message' || packet.type === 'steer') handleMessage(packet);
       }
     });
   }

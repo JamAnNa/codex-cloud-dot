@@ -119,7 +119,7 @@ test('unidentifiable ChatGPT owner cannot open an account-scoped catalog', async
   assert.equal(calls.some(c => c.method === 'thread/list'), false);
 });
 
-test('summary history is chronological, terminal-only, free of control content and credentials', async t => {
+test('full history preserves same-turn follow-ups but excludes tool output, control content and credentials', async t => {
   const user = text => ({ type: 'userMessage', content: [{ type: 'text', text }] });
   const agent = (text, phase) => ({ type: 'agentMessage', text, phase });
   const turn = (...items) => ({ status: 'completed', items });
@@ -127,10 +127,11 @@ test('summary history is chronological, terminal-only, free of control content a
   const { catalog } = fixture(t, (method, params) => {
     if (method === 'thread/list') return { data: [{ ...root, name: secret }] };
     if (method !== 'thread/turns/list') return;
-    assert.deepEqual(params, { threadId: root.id, sortDirection: 'desc', itemsView: 'summary',
+    assert.deepEqual(params, { threadId: root.id, sortDirection: 'desc', itemsView: 'full',
       limit: 12, cursor: 'previous' });
     return { data: [
-      turn(user('next'), agent('working', 'commentary'), agent('final', 'final_answer')),
+      turn(user('next'), agent('working', 'commentary'), user('added from phone'),
+        {type: 'reasoning', text: 'internal'}, agent('final', 'final_answer')),
       turn(user('<environment_context>system'), user('# AGENTS.md instructions'),
         { type: 'commandExecution', text: 'internal' }, agent('do not show', 'partial_answer')),
       turn(user('hello https://localhost/#grant=private'), agent(secret + ' #pair=forbidden')),
@@ -142,7 +143,7 @@ test('summary history is chronological, terminal-only, free of control content a
   assert.deepEqual(page.messages, [
     { side: 'me', text: 'first' }, { side: 'computer', text: 'earlier' },
     { side: 'me', text: 'hello [已隐藏授权链接]' }, { side: 'computer', text: '[已隐藏凭据] [已隐藏授权链接]' },
-    { side: 'me', text: 'next' }, { side: 'computer', text: 'final' }
+    { side: 'me', text: 'next' }, { side: 'me', text: 'added from phone' }, { side: 'computer', text: 'final' }
   ]);
   assert.equal((await catalog.get(root.id)).title, '[已隐藏凭据]');
 });

@@ -138,8 +138,10 @@ export function mount(handlers) {
     if (view.phase === 'connecting') return '正在连接电脑，请等连接成功后再发送。'
     if (!view.paired || view.phase !== 'online') return '电脑未连接。请保持电脑在线并打开 Codex，然后点「重新连接」。'
     if (view.navigating || selection.loading) return '正在加载对话，请等加载完成后再发送。'
-    if (review) return '当前任务等待审批，请先在对话中处理审批请求，等任务结束后再发送。'
-    if (view.working) return '电脑正在处理上一条消息，请等本轮结束后再发送。'
+    if (review) return '当前任务等待审批，请先处理这条对话的审批请求。'
+    if (view.working && !view.appending) return view.perThread
+      ? '正在等待电脑确认。确认后可继续追加，也可以先切换对话。'
+      : '电脑正在处理上一条消息，请等本轮结束后再发送。'
     if (isDevice() && !selection.thread) return projectHint() || '请先从对话列表选择或新建一个对话。'
     return view.canSend ? '' : view.detail || '请等当前消息处理完成后再发送。'
   }
@@ -223,7 +225,7 @@ export function mount(handlers) {
     el('pairing-guide').hidden = !pairing || !code
     scanProblem(pairing || inChat ? '' : detail)
     el('retry').hidden = !retry
-    el('connection').hidden = !inChat || (phase === 'online' && (!detail || next.canSend))
+    el('connection').hidden = !inChat || (phase === 'online' && (!detail || (next.canSend && !next.appending)))
     el('chat-detail').textContent = !inChat ? '' : detail ||
       (retry ? '请检查网络，保持电脑唤醒并打开 Codex。' : '正在连接电脑…')
     if (!inChat && confirm.open) confirm.close()
@@ -233,7 +235,8 @@ export function mount(handlers) {
     const wasDevice = isDevice()
     const wasPaired = view.paired
     view = { ...next }
-    draft.placeholder = view.images ? '输入消息或粘贴截图…' : '给 Codex 发消息…'
+    el('send').setAttribute('aria-label', view.appending ? '追加到当前任务' : '发送')
+    draft.placeholder = view.appending ? '追加到当前任务…' : view.images ? '输入消息或粘贴截图…' : '给 Codex 发消息…'
     if ((wasPaired && !paired) || (wasDevice && !isDevice())) {
       clearNavigation()
       clearMessages()
@@ -426,7 +429,7 @@ export function mount(handlers) {
 
   function updateMessage(id, state) {
     const label = states.get(id)
-    if (!label) return
+    if (!label) return false
     label.textContent = state || ''
     label.hidden = !state
   }
@@ -467,7 +470,7 @@ export function mount(handlers) {
     const offline = offlineReason()
     if (offline) return offline
     if (view.navigating) return '正在打开对话，请等加载完成后再新建或切换。'
-    if (view.working) return review && !review.sent
+    if (view.working && !view.perThread) return review && !review.sent
       ? '任务正在等待审批。请返回对话处理审批，等任务结束后再新建或切换。'
       : '电脑正在处理消息，请等本轮结束后再新建或切换。'
     return ''
@@ -498,7 +501,8 @@ export function mount(handlers) {
     el('create-note').textContent = createReason || '新对话将使用所选项目的工作区。'
     el('navigation-note').textContent = blocked
     el('navigation-note').hidden = !blocked
-    for (const { button, info, item } of rows) {
+    for (const { button, info, item, date, timestamp } of rows) {
+      date.textContent = view.activity?.get(item.id) || timestamp
       button.setAttribute('aria-disabled', String(Boolean(blocked)))
       button.setAttribute('aria-current', item.id === selection.thread?.id ? 'page' : 'false')
       info.textContent = blocked
@@ -564,15 +568,15 @@ export function mount(handlers) {
     button.type = 'button'
     name.textContent = item.title || '未命名对话'
     button.append(name)
+    const date = document.createElement('small')
     if (Number.isFinite(item.updatedAt) && item.updatedAt > 0) {
-      const date = document.createElement('small')
       const time = new Date(item.updatedAt * 1000)
       const today = new Date()
       date.textContent = time.toDateString() === today.toDateString()
         ? time.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
         : time.toLocaleDateString('zh-CN', { year: time.getFullYear() === today.getFullYear() ? undefined : 'numeric', month: 'numeric', day: 'numeric' })
-      button.append(date)
     }
+    button.append(date)
     button.onclick = () => {
       if (!isDevice() || navigationReason()) return
       if (handlers.onSelect(item.id) === true) {
@@ -583,7 +587,7 @@ export function mount(handlers) {
     info.id = 'thread-reason-' + rows.length
     info.setAttribute('role', 'tooltip')
     button.setAttribute('aria-describedby', info.id)
-    rows.push({ button, info, item })
+    rows.push({ button, info, item, date, timestamp: date.textContent })
     row.append(button, info)
     return row
   }

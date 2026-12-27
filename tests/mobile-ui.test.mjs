@@ -132,6 +132,22 @@ test('empty and offline submissions explain the block and retain text until sent
   blocked('send');
 });
 
+test('navigation stays available while a task runs and only confirmed steering enables the composer', t => {
+  const sent = [];
+  const { ui, el, blocked } = fixture(t, { onSend(text) { sent.push(text); return true; } });
+  ui.setThread({thread: threads[0]});
+  const working = { ...online, working: true, perThread: true, canSend: false };
+  el('draft').value = '补充说明';
+  ui.render(working);
+  blocked('send');
+  assert.equal(el('new-thread').getAttribute('aria-disabled'), 'false');
+  ui.render({...working, appending: true, canSend: true});
+  assert.match(el('draft').placeholder, /追加/);
+  assert.equal(el('send').getAttribute('aria-disabled'), 'false');
+  el('composer').onsubmit(new Event('submit'));
+  assert.deepEqual(sent, ['补充说明']);
+});
+
 test('deferring approval sends nothing and each request accepts exactly one decision', t => {
   const decisions = [];
   const { ui, el, blocked } = fixture(t, { onDecision: (...args) => decisions.push(args) });

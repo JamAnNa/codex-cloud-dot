@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { startPairing } from '../plugins/cloud-dot/pairing.mjs';
 import { normalizeRelayOrigin } from '../plugins/cloud-dot/relay-settings.mjs';
-import { seal, openFrame, secret, credentials, parseInvite } from '../plugins/cloud-dot/link.mjs';
+import { connect, seal, openFrame, secret, credentials, parseInvite } from '../plugins/cloud-dot/link.mjs';
 import WebSocket from '../plugins/cloud-dot/vendor/ws/wrapper.mjs';
 import { decodeQR } from './decode-qr.mjs';
 
@@ -103,6 +103,227 @@ function localRelay() {
     return ws;
   };
 }
+
+// Restore the same synthetic device on both ends. Only the catalog is mocked,
+// so selecting a thread, sending a turn and reconnecting exercise both peers.
+async function pairedThreads(t) {
+  const relay = localRelay();
+  const rows = ['A', 'B'].map(title => ({id:randomUUID(), title, cwd:'/fixture', updatedAt:1}));
+  const [a, b] = rows.map(row => row.id);
+  const calls = [], messages = [];
+  const restored = {bindingId:randomUUID(), identity:'fixture', secret:secret(), relayOrigin:testOrigin};
+  const desktop = await startPairing(null, {
+    origin:testOrigin, socket:relay, restored,
+    store:{isCurrent:async id => id === restored.bindingId},
+    createCatalog:() => ({
+      identity:async () => restored.identity,
+      list:async () => ({threads:rows}),
+      get:async id => rows.find(row => row.id === id),
+      history:async () => ({messages:[]}),
+      send(threadId, text, options) {
+        return new Promise((resolve, reject) => calls.push({threadId, text, options, resolve, reject}));
+      },
+      close() {}
+    })
+  });
+  let session = {identity:await credentials(restored.secret), scope:'device-v1', lastThread:a};
+  const store = {get:async () => structuredClone(session), put:async data => {session = structuredClone(data);}};
+  let phone, socket, view, active, catalog, approval;
+  const ui = {
+    render(next) { view = next; },
+    setThread(next) { active = next.thread?.id; },
+    setCatalog(next) { catalog = next; },
+    clearMessages() { messages.length = 0; },
+    addMessage(message) { messages.push(message); },
+    prependMessages(page) { messages.unshift(...page); },
+    updateMessage(id, state) {
+      const message = messages.find(item => item.id === id);
+      if (message) message.state = state;
+    },
+    showApproval(data) { approval = data; }, hideApproval() { approval = null; }, toast() {}
+  };
+  t.after(() => {phone?.suspend(); desktop.close();});
+  async function open() {
+    phone = createPhone({origin:testOrigin, ui, store, socket:url => socket = relay(url)});
+    await phone.init();
+  }
+  async function reconnect(reload) {
+    if (reload) {
+      phone.suspend();
+      ui.clearMessages();
+      active = catalog = view = null;
+      await open();
+    } else {
+      socket.close();
+      await until(() => view.phase === 'offline', 'phone disconnected');
+    }
+    await until(() => view.phase === 'online' && !view.navigating && view.working, 'resumed A in progress');
+  }
+  async function submit(target, text) {
+    assert.equal(active, target);
+    assert.equal(view.canSend, true);
+    const index = calls.length;
+    assert.equal(phone.submit(text), true);
+    await until(() => calls.length > index, 'catalog received ' + text);
+    assert.equal(calls[index].threadId, target);
+    assert.equal(calls[index].text, text);
+    assert.equal(view.working, true);
+    assert.equal(view.canSend, false); // No steer handle was offered.
+    return calls[index];
+  }
+  async function sendB() {
+    assert.equal(phone.select(b), true);
+    await until(() => active === b && !view.navigating, 'selected B');
+    assert.equal(view.working, false);
+    return submit(b, 'request B');
+  }
+  async function finishB(turn) {
+    turn.resolve('reply B');
+    await until(() => view.canSend && !view.working, 'completed B');
+    assert.equal(active, b);
+    assert.deepEqual(messages.map(m => m.text), ['request B', 'reply B']);
+    assert.deepEqual(calls.map(c => [c.threadId, c.text]), [[a, 'request A'], [b, 'request B']]);
+  }
+  await open();
+  await until(() => active === a && view.canSend, 'restored A');
+  const first = await submit(a, 'request A');
+  return {
+    failA:() => first.reject(Object.assign(Error('thread_in_use'), {code:'thread_in_use'})),
+    replyA:() => first.resolve('reply A'),
+    sendB, finishB, reconnect, messages, calls, first, a, b,
+    get phone() { return phone; },
+    get approval() { return approval; },
+    get view() { return view; },
+    async checkBusyB() {
+      // Round-trip a catalog query after A settles to drain earlier responses
+      // on the ordered link, including an ignored reply or failure.
+      assert.equal(phone.search('B'), true);
+      await until(() => catalog?.query === 'B' && !catalog.loading, 'catalog after A settled');
+      assert.equal(active, b);
+      assert.deepEqual(messages.map(m => m.text), ['request B']);
+      assert.doesNotMatch(messages[0].state, /占用|未投递|已送达/);
+      assert.equal(view.working, true);
+      assert.equal(view.canSend, false);
+      assert.equal(phone.submit('duplicate B'), false);
+    }
+  };
+}
+
+test('thread_in_use on A allows an immediate send to B without retrying A', async t => {
+  const pair = await pairedThreads(t);
+  pair.failA();
+  await until(() => !pair.view.working, 'A rejected');
+  assert.match(pair.messages[0].state, /占用.*未投递/);
+  await pair.finishB(await pair.sendB());
+});
+
+for (const result of ['reply', 'failure']) {
+  test('a late ' + result + ' on A cannot change messages or release a pending B', async t => {
+    const pair = await pairedThreads(t);
+    const turn = await pair.sendB();
+    if (result === 'reply') pair.replyA();
+    else pair.failA();
+    await pair.checkBusyB();
+    await pair.finishB(turn);
+  });
+}
+
+for (const reload of [false, true]) {
+  test('A failing after ' + (reload ? 'page reload' : 'reconnect') + ' cannot lock B', async t => {
+    const pair = await pairedThreads(t);
+    await pair.reconnect(reload);
+    pair.failA();
+    await until(() => !pair.view.working && !pair.view.navigating, 'A released after reconnect');
+    await pair.finishB(await pair.sendB());
+  });
+}
+
+test('a follow-up is sent exactly once to its original turn, including an image', async t => {
+  const pair = await pairedThreads(t);
+  const { phone, first, messages, calls } = pair;
+  const inputs = [];
+  assert.equal(first.options.allowSteer, true);
+  first.options.onSteerReady(async (text, image) => inputs.push({text, image}));
+  await until(() => pair.view.appending, 'steering enabled');
+  const picture = screenshot();
+  assert.equal(phone.submit('add this', picture), true);
+  assert.equal(phone.submit('duplicate'), false);
+  await until(() => pair.view.canSend && messages[1].state.includes('已追加'), 'append confirmed');
+  assert.deepEqual(inputs, [{text:'add this', image:picture}]);
+  assert.equal(calls.length, 1);
+  pair.replyA();
+  await until(() => !pair.view.working, 'turn completed');
+  assert.deepEqual(messages.map(m => m.text), ['request A','add this','reply A']);
+});
+
+test('rejected steering cannot open a new turn or block another thread', async t => {
+  const pair = await pairedThreads(t);
+  pair.first.options.onSteerReady(async () => { throw Object.assign(Error(), {code:'steer_failed'}); });
+  await until(() => pair.view.appending, 'steer available');
+  assert.equal(pair.phone.submit('late'), true);
+  await until(() => pair.view.canSend && pair.messages[1].state.includes('未能追加'), 'steer failed');
+  assert.equal(pair.calls.length, 1);
+  const b = await pair.sendB();
+  pair.replyA();
+  await pair.finishB(b);
+});
+
+test('background approvals stay on the originating thread and do not block foreground decisions', async t => {
+  const pair = await pairedThreads(t);
+  const {phone, first} = pair;
+  const b = await pair.sendB();
+  const ask = (call, command) => call.options.onApproval({kind:'command', command}, call.options.signal);
+  const aDecision = ask(first, 'action A');
+  await until(() => pair.view.activity.get(pair.a) === '待审批', 'A awaiting approval');
+  assert.ok(!pair.approval);
+  const bDecision = ask(b, 'action B');
+  await until(() => pair.approval?.command === 'action B', 'only B approval shown');
+  const oldId = pair.approval.id;
+  await phone.decide(oldId, 'decline');
+  assert.equal(await bDecision, 'decline');
+  await pair.finishB(b);
+  assert.equal(phone.select(pair.a), true);
+  await until(() => pair.approval?.command === 'action A', 'restored A approval');
+  await phone.decide(oldId, 'accept');
+  await phone.decide(pair.approval.id, 'decline');
+  assert.equal(await aDecision, 'decline');
+  pair.replyA();
+  await until(() => !pair.view.working, 'approval released');
+});
+
+test('a legacy busy reconnect consumes navigation failures separately from the final failure', async t => {
+  const identity = await credentials(secret());
+  const thread = randomUUID(), challenge = randomUUID(), socket = localRelay();
+  let client, view, list, selected;
+  const send = data => peer.send({ ...data, client, challenge });
+  const peer = connect({
+    role:'desktop', identity, socket, url:testOrigin.replace('https:', 'wss:') + '/ws',
+    onPeer: present => present && peer.send({type:'challenge',challenge}),
+    onError() {},
+    async onData(packet) {
+      client = packet.client;
+      if (packet.type === 'hello') {
+        await send({type:'ready',scope:'device-v1',active:thread,busy:true});
+      } else if (packet.type === 'catalog') {
+        await send({type:'failed',id:packet.id,reason:'list_changed'});
+      } else if (packet.type === 'select') {
+        await send({type:'result',id:packet.id,thread:{id:thread},messages:[],more:false});
+      }
+    }
+  });
+  const phone = createPhone({origin:testOrigin,socket,
+    store:{get:async()=>({identity,scope:'device-v1',lastThread:thread})},
+    ui:{ render:v=>{view=v;},setCatalog:v=>{list=v;},setThread:v=>{selected=v.thread;},
+      clearMessages(){},hideApproval(){},toast(){} }
+  });
+  t.after(() => {phone.suspend();peer.close();});
+  await phone.init();
+  await until(() => list?.error, 'catalog failure');
+  assert.equal(view.working, true);
+  await send({type:'failed',id:randomUUID(),reason:'thread_in_use'});
+  await until(() => selected?.id === thread && view.canSend, 'legacy failure released');
+  assert.equal(view.working, false);
+});
 
 test('scan GIF, verify, select a thread, exchange, approve once, reconnect and revoke', {timeout:55000},async()=>{
   let bound, selected, prompts=0, accepted=0, view, socket, session, approval, catalog, active;

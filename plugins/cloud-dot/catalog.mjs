@@ -191,8 +191,10 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
     media.select(id);
     if (fresh.has(id)) return { messages: [], nextCursor: null };
     for (let limit = 12; limit > 0; limit = Math.floor(limit / 2)) {
+      // The SDK summary omits follow-up user messages in the same turn.
+      // Only messages()'s filtered projection may leave the computer.
       const page = await request('thread/turns/list', {
-        threadId: id, sortDirection: 'desc', itemsView: 'summary', limit, cursor
+        threadId: id, sortDirection: 'desc', itemsView: 'full', limit, cursor
       }, 'history_failed');
       await identity();
       const out = { messages: [], nextCursor: page.nextCursor ?? null };
@@ -227,9 +229,15 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
     if (sending.has(id)) throw failure('thread_busy');
     sending.add(id);
     try {
-      const thread = await get(id);
+      // Do not reset another thread's image cache after an asynchronous lookup.
       media.select(id);
-      const { onApproval } = options;
+      const thread = await get(id);
+      const { onApproval, onSteerReady } = options;
+      const exposeSteer = onSteerReady && (steer => onSteerReady(async (text, image) => {
+        await get(id);
+        if (signal?.aborted || closed) throw failure('aborted');
+        await steer(text, image);
+      }));
       const guarded = onApproval && (async (details, canceled) => {
         await identity();
         if (canceled.aborted) return;
@@ -239,7 +247,7 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
       });
       const items = [];
       const answer = await sendConnectedTurn(proxy.ws, id, text,
-        { ...options, onApproval: guarded, onImage: item => items.push(item) },
+        { ...options, onSteerReady: exposeSteer, onApproval: guarded, onImage: item => items.push(item) },
         fresh.has(id) ? 'new' : 'resume');
       fresh.delete(id);
       await identity();

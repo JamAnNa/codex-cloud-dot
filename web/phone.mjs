@@ -1,7 +1,8 @@
 import { connect, credentials, isImage, parseInvite, secret } from './link.mjs';
 
 const failures = {
-  thread_in_use:'当前对话由其他 Codex 进程占用，消息未投递。请等电脑端结束本轮并释放对话后再试。',
+  thread_in_use:'其他 Codex 进程正在占用这条对话，消息未投递。可切换到其他对话，或等原进程释放后重试。',
+  steer_failed:'未能追加到原任务，可能已结束。请查看最新对话后再发送。',
   thread_busy:'对话正在执行任务，本条未投递。请等任务结束后再发送。',
   host_unavailable:'电脑上的共享服务不可用。请在电脑上检查 Cloud DOT 的连接状态。',
   resume_failed:'无法继续这条对话，消息未投递。请在电脑上确认原对话仍可用。',
@@ -21,7 +22,13 @@ const failures = {
 const uncertain = '未能确认结果，请先查看电脑端，避免重复发送。';
 export function createPhone({ origin, ui, store, socket }) {
   let channel, client, challenge, pairing, saved, phase = 'unpaired', code;
-  let generation = 0, timer, pending, busy = false, connected = false;
+  let generation = 0, timer, connected = false;
+  let perThread = false, legacyBusy = false;
+  // Keep only routing and delivery state in memory. Never replay an uncertain request.
+  const tasks = new Map(), notices = new Map();
+  const taskKey = () => perThread ? selected?.id : '';
+  const currentTask = () => tasks.get(taskKey());
+  const canAppend = task => Boolean(perThread && task?.canSteer && !task.followId && !task.reviewing && !approval);
   let approval, approvalTimer;
   let imageSupport = false, fetching = null;
   const imageQueue = new Map();
@@ -122,7 +129,7 @@ export function createPhone({ origin, ui, store, socket }) {
   function request(type, extra = {}) {
     if (!isDevice() || !connected || lockNotice) return false;
     const list = type === 'catalog';
-    if (!list && (switching || ((pending || busy) && type !== 'older'))) return false;
+    if (!list && (switching || (!perThread && (tasks.size || legacyBusy) && type !== 'older'))) return false;
     if (list && extra.more && (listing || !catalog.more)) return false;
     const id = crypto.randomUUID();
     const timer = setTimeout(() => failure(id, 'unconfirmed'), 30000);
@@ -157,6 +164,7 @@ export function createPhone({ origin, ui, store, socket }) {
     clearTimeout(switching.timer);
     switching = null;
     if (type !== 'older') cancelImages();
+    if (perThread && approval && approval.threadId !== data.thread.id) clearApproval();
     selected = remember(data.thread);
     pref = selected.id;
     older = data.more;
@@ -167,6 +175,10 @@ export function createPhone({ origin, ui, store, socket }) {
     publishThread();
     if (type !== 'older') ui.clearMessages();
     ui.prependMessages?.(data.messages);
+    if (type !== 'older' && notices.has(selected.id)) {
+      ui.addMessage({ side: 'system', text: notices.get(selected.id) });
+      notices.delete(selected.id);
+    }
     if (type === 'create') {
       catalog.threads.unshift(selected);
       ui.toast('已新建对话，发送第一条消息后保存。');
@@ -184,13 +196,24 @@ export function createPhone({ origin, ui, store, socket }) {
   function render(next, detail = '') {
     phase = next;
     const navigating = Boolean(switching);
-    const working = Boolean(pending || busy || approval);
+    const task = currentTask();
+    const working = Boolean(task || legacyBusy || approval);
+    const appending = canAppend(task);
+    const activity = new Map();
+    for (const [threadId, job] of tasks) {
+      activity.set(threadId, job.reviewing ? '待审批' : '进行中');
+    }
+    for (const id of notices.keys()) if (!activity.has(id)) activity.set(id, '查看提示');
+    if (phase === 'online' && task && !detail && !navigating) {
+      detail = task.reviewing ? '当前任务等待审批。' : task.followId ? '正在追加消息…' :
+        appending ? 'Codex 正在回复，可继续追加消息。' : '正在等待本轮回复…';
+    }
     if (isDevice() && phase === 'online' && !detail && !selected && !navigating) {
       detail = '请从对话列表选择项目和对话，或新建对话。';
     }
     ui.render({ phase, detail, code, images: imageSupport, device: isDevice() && !lockNotice, navigating,
-      working, paired: Boolean(saved), canSend: Boolean(saved) &&
-      phase === 'online' && connected && !working && !navigating && (!isDevice() || !!selected) });
+      working, perThread, appending, activity, paired: Boolean(saved),
+      canSend: Boolean(saved) && phase === 'online' && connected && (!working || appending) && !navigating && (!isDevice() || !!selected) });
   }
 
   function lost() {
@@ -199,15 +222,21 @@ export function createPhone({ origin, ui, store, socket }) {
     clearApproval();
     cancelNavigation();
     seq = 0;
-    if (pending) ui.updateMessage(pending, uncertain);
-    busy = connected = false;
+    const task = currentTask();
+    if (task) {
+      ui.updateMessage(task.id, uncertain);
+      if (task.followId) ui.updateMessage(task.followId, uncertain);
+    }
+    legacyBusy = connected = false;
     code = client = challenge = null;
   }
 
   function reset(detail = '') {
     generation++;
     lost();
-    pending = null;
+    tasks.clear();
+    notices.clear();
+    perThread = false;
     clearTimeout(timer);
     channel?.close();
     channel = pairing = saved = null;
@@ -256,7 +285,7 @@ export function createPhone({ origin, ui, store, socket }) {
           client = crypto.randomUUID();
           challenge = data.challenge;
           if (pairing) await send({ type: 'pair', scope, secret: pairing.next });
-          else await send({ type: 'hello', scope: saved?.scope, images: isDevice() });
+          else await send({ type: 'hello', scope: saved?.scope, images: isDevice(), perThread: isDevice() });
           return;
         }
         if (!client || data.client !== client || data.challenge !== challenge) return;
@@ -282,6 +311,9 @@ export function createPhone({ origin, ui, store, socket }) {
           cancelImages();
           imageSupport = false;
           lockNotice = true;
+          clearApproval();
+          tasks.clear();
+          notices.clear();
           connected = false;
           cancelNavigation(true);
           ui.clearMessages();
@@ -293,26 +325,37 @@ export function createPhone({ origin, ui, store, socket }) {
           imageSupport = isDevice() && data.images === true;
           connected = true;
           lockNotice = false;
-          if (pending && !data.busy) pending = null;
-          if (pending) ui.updateMessage(pending, '已重连，等待本轮回复');
-          busy = Boolean(data.busy) && !pending;
-          render('online', busy ? '电脑正在处理上一条消息，请稍候。' : '');
+          const old = currentTask();
+          perThread = isDevice() && data.perThread === true && Array.isArray(data.tasks);
+          tasks.clear();
+          if (perThread) {
+            for (const task of data.tasks) {
+              if (task.threadId && task.id) tasks.set(task.threadId, task);
+            }
+          } else if (data.busy && old) tasks.set('', old);
+          // Legacy peers can only identify that *some* work is still outstanding.
+          legacyBusy = !perThread && Boolean(data.busy && !old);
+          if (currentTask()) ui.updateMessage(currentTask().id, '已重连，等待本轮回复');
+          render('online', legacyBusy ? '电脑正在处理上一条消息，请稍候。' : '');
           if (isDevice()) {
             list(catalog.query);
             const threadId = pref || saved.lastThread || data.active;
-            if (threadId && !busy && !pending) request('select', {threadId});
+            if (threadId && (perThread || (!legacyBusy && !tasks.size))) request('select', {threadId});
           }
           return;
         }
         if (!connected) return;
         if ((data.type === 'image_result' || data.type === 'failed') && finishImage(data)) return;
         if (data.type === 'result') return receivePage(data);
-        if (data.type === 'failed' && data.id !== pending) return failure(data.id, data.reason);
+        if (data.type === 'failed' && data.id && (listing?.id === data.id || switching?.id === data.id)) {
+          return failure(data.id, data.reason);
+        }
         if (data.type === 'approval') {
+          if (perThread && (data.threadId !== selected?.id || data.messageId !== currentTask()?.id)) return;
           if (data.expiresAt <= Date.now() || !['command', 'file'].includes(data.details?.kind)) return;
           if (approval?.id === data.id) return;
           clearApproval();
-          approval = { ...data.details, id: data.id, expiresAt: data.expiresAt };
+          approval = { ...data.details, id: data.id, threadId: data.threadId, expiresAt: data.expiresAt };
           ui.showApproval(approval);
           approvalTimer = setTimeout(() => {
             clearApproval();
@@ -325,25 +368,14 @@ export function createPhone({ origin, ui, store, socket }) {
           ui.toast(data.submitted ? '电脑已收到选择。' : '审批已结束或过期。');
           return;
         }
-        if (busy && !pending && (data.type === 'reply' || data.type === 'failed')) {
-          busy = false;
+        if (legacyBusy && (data.type === 'reply' || data.type === 'failed')) {
+          legacyBusy = false;
           render('online');
+          if (data.type === 'failed') ui.toast(failures[data.reason] || uncertain);
           if (isDevice() && (pref || saved.lastThread)) request('select', {threadId: pref || saved.lastThread});
           return;
         }
-        if (!pending || data.id !== pending) return;
-        if (data.type === 'status') {
-          const status = {accepted:'电脑已接收', running:'Codex 正在回复', approval_required:'等待操作确认', desktop_only:'审批内容不完整、过长或涉及额外权限。请在电脑核对并处理。'};
-          ui.updateMessage(pending, status[data.state] || '正在处理');
-        } else if (data.type === 'reply' || data.type === 'failed') {
-          if (data.type === 'reply') {
-            ui.updateMessage(pending, '已送达');
-            ui.addMessage({ side: 'computer', text: data.text, images: data.images });
-          } else ui.updateMessage(pending, failures[data.reason] || uncertain);
-          pending = null;
-          if (isDevice() && data.type === 'reply') list(catalog.query);
-          render('online');
-        }
+        delivery(data);
       }
     });
     render(pairing ? 'pairing' : 'connecting', '正在连接电脑…');
@@ -370,22 +402,68 @@ export function createPhone({ origin, ui, store, socket }) {
     }
   }
 
+  function delivery(data) {
+    const key = perThread ? data.threadId : '';
+    const task = tasks.get(key);
+    if (!task || !data.id) return;
+    const current = key === taskKey();
+    const follow = task.followId === data.id;
+    if (data.id !== task.id && !follow) return;
+
+    if (data.type === 'status' && !follow) {
+      const wasReviewing = task.reviewing;
+      task.canSteer = data.canSteer === true;
+      task.reviewing = data.reviewing === true;
+      task.state = data.state;
+      if (task.reviewing && !wasReviewing && !current) ui.toast('其他对话有待审批操作，请在对话列表中查看。');
+      const status = { accepted:'电脑已接收', running:'Codex 正在回复', steered:'已追加到当前任务',
+        approval_required:'等待操作确认', desktop_only:'请在电脑端核对并处理审批。' };
+      if (current) ui.updateMessage(data.id, status[data.state] || '正在处理');
+    } else if (data.type === 'failed' || (follow ? data.type === 'steered' : data.type === 'reply')) {
+      if (follow) task.followId = null;
+      else {
+        tasks.delete(key);
+        // A turn can finish on the computer before an in-flight follow-up reaches it.
+        // The connector only completes a turn after settling any accepted follow-up.
+        if (task.followId) {
+          if (current) ui.updateMessage(task.followId, failures.steer_failed);
+          else notices.set(key, failures.steer_failed);
+        }
+        if (current && approval) clearApproval();
+      }
+      if (data.type === 'failed') {
+        const note = failures[data.reason] || uncertain;
+        if (current) {
+          if (ui.updateMessage(data.id, note) === false) ui.addMessage({side:'system', text:note});
+        } else notices.set(key, note);
+      } else if (current) {
+        ui.updateMessage(data.id, follow ? '已追加到当前任务' : '已送达');
+        if (!follow) ui.addMessage({ side: 'computer', text: data.text, images: data.images });
+      }
+      if (isDevice() && data.type === 'reply' && !listing) list(catalog.query);
+    } else return;
+    render('online');
+  }
+
   function submit(text, image) {
     if (image == null) image = undefined;
     if (image && !imageSupport) { ui.toast('电脑端需要更新并重新连接，才能发送图片。'); return false; }
     if (image !== undefined && !isImage(image)) { ui.toast(failures.invalid_image); return false; }
-    if ((!text.trim() && !image) || phase !== 'online' || !connected || pending || busy || switching || approval || (isDevice() && !selected)) return false;
+    const key = taskKey();
+    const parent = currentTask();
+    if ((!text.trim() && !image) || phase !== 'online' || !connected || (parent && !canAppend(parent)) ||
+        legacyBusy || switching || approval || (isDevice() && !selected)) return false;
     if (text.length > 8000) { ui.toast('单条消息最多 8000 个字符，请分开发送。'); return false; }
     const id = crypto.randomUUID();
-    pending = id;
+    const threadId = selected?.id;
+    if (parent) parent.followId = id;
+    else tasks.set(key, {id, threadId});
     ui.addMessage({ id, side:'me', text, state: image ? '正在发送图片…' : '发送中',
       images: image ? [{src:image, alt:'所发截图'}] : undefined });
-    render('online', '等待本轮回复…');
-    send({type:'message', id, text, image, threadId:selected?.id}).catch(() => {
-      if (pending !== id) return;
-      pending = null;
-      ui.updateMessage(id, uncertain);
-      render('offline', '连接已断开，请重新连接。');
+    render('online');
+    const session = client;
+    send({type:parent ? 'steer' : 'message', id, parentId:parent?.id, text, image, threadId}).catch(() => {
+      if (client === session && connected) delivery({type:'failed', id, threadId, reason:'unconfirmed'});
     });
     return true;
   }
@@ -411,7 +489,7 @@ export function createPhone({ origin, ui, store, socket }) {
       if (!approval || approval.id !== id || approval.sent || !connected ||
           !['accept', 'decline'].includes(choice) || Date.now() >= approval.expiresAt) return;
       approval.sent = true;
-      try { await send({ type: 'decision', id, choice }); }
+      try { await send({ type: 'decision', id, choice, threadId: approval.threadId }); }
       catch {
         clearApproval();
         ui.toast('未能确认投递，请重新连接查看审批状态。');

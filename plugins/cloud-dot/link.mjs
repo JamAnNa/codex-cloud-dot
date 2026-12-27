@@ -91,7 +91,7 @@ function imageBuffer() {
     }
     if (packet.transfer !== undefined) {
       if (!partial || packet.transfer !== partial.transfer || packet.bytes !== partial.length ||
-          !['message','image_result'].includes(packet.type)) throw Error('incomplete_image');
+          !['message','steer','image_result'].includes(packet.type)) throw Error('incomplete_image');
       packet.image = partial.parts.join('');
       reset();
       if (!isImage(packet.image)) throw Error('invalid_image');

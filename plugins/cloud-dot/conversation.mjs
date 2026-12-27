@@ -1,4 +1,4 @@
-// One paired message, one turn. No implicit follow-ups, history or replay.
+// Each send follows one turn. Only explicitly negotiated input may steer it.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join, relative } from 'node:path';
@@ -83,6 +83,12 @@ function validate(threadId, text, image) {
   if (!validId(threadId) || typeof text !== 'string' || (!text.trim() && !image)) throw failure('invalid_input');
 }
 
+function userInput(text, image) {
+  const input = text.trim() ? [{ type: 'text', text }] : [];
+  if (image) input.push({ type: 'image', url: image });
+  return input;
+}
+
 export async function sendTurn(threadId, text, options = {}) {
   validate(threadId, text, options.image);
   if (options.signal?.aborted) throw failure('aborted');
@@ -96,7 +102,7 @@ export async function sendTurn(threadId, text, options = {}) {
 
 // Only the creator can stream the initial reply for an unsaved thread.
 export async function sendConnectedTurn(ws, threadId, text,
-  { signal, onStatus, onApproval, image, onImage } = {}, mode = 'resume') {
+  { signal, onStatus, onApproval, image, onImage, allowSteer = false, onSteerReady } = {}, mode = 'resume') {
   validate(threadId, text, image);
   if (signal?.aborted) throw failure('aborted');
   const home = localOptions.env.CODEX_HOME;
@@ -104,21 +110,25 @@ export async function sendConnectedTurn(ws, threadId, text,
   const requestId = stage => mode === 'initialize' ? stage : clientId + '/' + stage;
   return new Promise((resolve, reject) => {
     let done = false, sent = false, turnId, answer, matched = false, lastStatus, generated = false;
-    let fileEnvironment;
+    let fileEnvironment, expectedTurnId;
     const media = [];
-    let expected = mode === 'initialize' ? 1 : mode === 'new' ? 3 : 2;
+    let step, sequence = 0;
     const early = [];
     const items = new Map(), approvals = new Map(), seen = new Set();
+    const steers = new Map(), messageIds = new Map();
 
     function finish(code) {
       if (done) return;
       done = true;
       clearTimeout(handshake);
+      ws.off('open', initialize);
       ws.off('message', receive);
       ws.off('error', lost);
       ws.off('close', lost);
       signal?.removeEventListener('abort', abort);
       for (const id of approvals.keys()) dismiss(id);
+      for (const pending of steers.values()) settle(pending, 'unconfirmed');
+      messageIds.clear();
       if (code) reject(failure(code));
       else resolve(answer);
     }
@@ -159,7 +169,8 @@ export async function sendConnectedTurn(ws, threadId, text,
       seen.add(id);
       status('approval_required');
       if (done || typeof onApproval !== 'function') return;
-      if (!matched || params.turnId !== turnId ||
+      // Joining an existing turn never transfers its approval authority.
+      if (expectedTurnId || !matched || params.turnId !== turnId ||
           (!Number.isSafeInteger(id) && !present(id))) return status('desktop_only');
       const details = approvalDetails(method, params, items.get(params.itemId));
       if (!details) return status('desktop_only');
@@ -181,35 +192,113 @@ export async function sendConnectedTurn(ws, threadId, text,
       ws.send(JSON.stringify({ jsonrpc: '2.0', id, result: { decision } }));
     }
 
+    function request(method, params) {
+      step = method;
+      send(method, params, requestId(++sequence));
+    }
+
+    function initialize() {
+      request('initialize', { clientInfo: { name: 'cloud_dot', version: '1' } });
+    }
+
     function start() {
       sent = true;
-      const input = text.trim() ? [{ type: 'text', text }] : [];
-      if (image) input.push({ type: 'image', url: image });
-      send('turn/start', {
-        threadId, clientUserMessageId: clientId, input
-      }, requestId(3));
+      const params = { threadId, clientUserMessageId: clientId, input: userInput(text, image) };
+      if (expectedTurnId) request('turn/steer', { ...params, expectedTurnId });
+      else request('turn/start', params);
+    }
+
+    // The RPC response and the matching userMessage can arrive in either order.
+    function settle(pending, code) {
+      if (!code && !(pending.accepted && pending.observed)) return;
+      if (!steers.delete(pending.id)) return;
+      clearTimeout(pending.timer);
+      if (code) {
+        if (code === 'steer_failed') messageIds.delete(pending.clientId);
+        pending.reject(failure(code));
+      } else pending.resolve();
+    }
+
+    async function steer(text, image) {
+      if (done || !matched || ws.readyState !== WebSocket.OPEN) throw failure('steer_failed');
+      validate(threadId, text, image);
+      const id = randomUUID(), clientId = randomUUID();
+      return new Promise((resolve, reject) => {
+        const pending = { id, clientId, resolve, reject };
+        steers.set(id, pending);
+        messageIds.set(clientId, id);
+        pending.timer = setTimeout(() => settle(pending, 'unconfirmed'), 20000);
+        try {
+          send('turn/steer', { threadId, expectedTurnId: turnId, clientUserMessageId: clientId,
+            input: userInput(text, image) }, id);
+        } catch {
+          settle(pending, 'unconfirmed');
+        }
+      });
+    }
+
+    function userMessage(id) {
+      if (id === clientId) {
+        if (matched) return;
+        matched = true;
+        if (expectedTurnId) status('steered');
+        if (!done && allowSteer === true) onSteerReady?.(steer);
+        return;
+      }
+      const token = messageIds.get(id);
+      if (!token) return finish('unconfirmed');
+      const pending = steers.get(token);
+      if (!pending || pending.observed) return;
+      pending.observed = true;
+      answer = undefined;
+      settle(pending);
     }
 
     function reply({ id: token, result, error }) {
-      if (token !== requestId(expected)) return;
-      const id = expected++;
-      if (id === 1) {
+      const pending = steers.get(token);
+      if (pending) {
+        if (error || result?.turnId !== turnId) return settle(pending, 'steer_failed');
+        // A userMessage can wait for a long-running tool or stream.
+        // Bound the RPC only; turn completion, loss and abort settle missing items.
+        clearTimeout(pending.timer);
+        pending.accepted = true;
+        return settle(pending);
+      }
+      if (!step || token !== requestId(sequence)) return;
+      const method = step;
+      step = undefined;
+      if (method === 'initialize') {
         if (!result?.codexHome || relative(home, result.codexHome)) return lost();
         send('initialized', {});
-        send('thread/resume', { threadId, excludeTurns: true }, 2);
-      } else if (id === 2) {
+        request('thread/resume', { threadId, excludeTurns: true });
+      } else if (method === 'thread/resume') {
         if (error?.code === -32600 && /already has an active writer/i.test(error.message)) {
           return finish('thread_in_use');
         }
-        if (result?.thread?.id !== threadId) return finish('resume_failed');
-        // turn/start can steer a busy thread. Don't attach to an existing turn.
-        if (result.thread.status?.type === 'active') return finish('thread_busy');
+        if (error || result?.thread?.id !== threadId) return finish('resume_failed');
+        if (result.thread.status?.type === 'active') {
+          if (allowSteer !== true) return finish('thread_busy');
+          return request('thread/turns/list', {
+            threadId, sortDirection: 'desc', limit: 1, itemsView: 'notLoaded'
+          });
+        }
         if (result.thread.status?.type !== 'idle') return finish('resume_failed');
         start();
-      } else if (id === 3) {
-        if (error) return finish('turn_failed');
-        turnId = result?.turn?.id;
-        if (!turnId) return lost();
+      } else if (method === 'thread/turns/list') {
+        const turns = result?.data;
+        if (error || !Array.isArray(turns) || turns.length !== 1 ||
+            turns[0]?.status !== 'inProgress' || !validId(turns[0].id)) return finish('steer_failed');
+        expectedTurnId = turns[0].id;
+        start();
+      } else {
+        if (method === 'turn/steer') {
+          if (error || result?.turnId !== expectedTurnId) return finish('steer_failed');
+          turnId = expectedTurnId;
+        } else {
+          if (error) return finish('turn_failed');
+          turnId = result?.turn?.id;
+          if (!turnId) return lost();
+        }
         clearTimeout(handshake);
         status('running');
         for (const message of early) event(message);
@@ -218,10 +307,15 @@ export async function sendConnectedTurn(ws, threadId, text,
     }
 
     function event({ method, params, id }) {
-      if (done || !sent || params?.threadId !== threadId) return;
+      if (done || params?.threadId !== threadId) return;
+      // If the resumed turn ended during lookup, the new head can be a different task.
+      if (!sent) {
+        if (step === 'thread/turns/list' && method === 'turn/completed') finish('steer_failed');
+        return;
+      }
       if (id === undefined && !['thread/status/changed', 'item/started', 'item/completed',
         'item/fileChange/patchUpdated', 'serverRequest/resolved', 'turn/completed'].includes(method)) return;
-      // Notifications can overtake the response to turn/start.
+      // Notifications can overtake the response to turn/start or turn/steer.
       if (!turnId) {
         early.push({ method, params, id });
         return;
@@ -263,10 +357,9 @@ export async function sendConnectedTurn(ws, threadId, text,
         const { item } = params;
         dismissItem(item.id);
         items.delete(item.id);
-        if (item.type === 'userMessage') {
-          if (item.clientId !== clientId) return finish('unconfirmed');
-          matched = true;
-        }
+        if (item.type === 'userMessage') return userMessage(item.clientId);
+        // A joined turn can still be streaming a reply to the previous input.
+        if (expectedTurnId && !matched) return;
         if (onImage && (item.type === 'imageView' || item.type === 'imageGeneration')) {
           if (item.type === 'imageGeneration' && item.status === 'completed' && !item.failure) generated = true;
           media.push(item);
@@ -306,15 +399,13 @@ export async function sendConnectedTurn(ws, threadId, text,
     }
     ws.on('message', receive);
     if (mode === 'initialize') {
-      ws.once('open', () => {
-        if (!done) send('initialize', { clientInfo: { name: 'cloud_dot', version: '1' } }, 1);
-      });
+      ws.once('open', initialize);
     } else if (ws.readyState !== WebSocket.OPEN) {
       lost();
     } else if (mode === 'new') {
       start();
     } else {
-      send('thread/resume', { threadId, excludeTurns: true }, requestId(2));
+      request('thread/resume', { threadId, excludeTurns: true });
     }
   });
 }
