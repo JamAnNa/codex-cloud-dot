@@ -58,6 +58,10 @@ test('settings opens 配对 without a chat, credentials, QR data or a local link
   assert.deepEqual(caps, hello.result.capabilities.extensions['openai/settings']);
   const schema = settings.result.structuredContent;
   assert.equal(caps.readTool,'cloud_dot_settings_read');
+  const relay = schema.schema.properties.relayOrigin;
+  assert.deepEqual(relay, { type: 'string', title: '中转服务器', maxLength: 512 });
+  const update = list.result.tools.find(x => x.name === caps.updateTool);
+  assert.deepEqual(update.inputSchema.properties.set.properties.relayOrigin, relay);
   assert.equal(schema.layout[0].items[0].tool,'cloud_dot_pair');
   const tool = list.result.tools.find(x => x.name === schema.layout[0].items[0].tool);
   assert.equal(tool.title,'配对');

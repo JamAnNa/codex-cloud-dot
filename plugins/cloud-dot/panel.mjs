@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { secret } from './link.mjs';
 
-const uri = 'ui://cloud-dot/pair-v1-12-16.html';
+const uri = 'ui://cloud-dot/pair-v1-12-17.html';
 const mimeType = 'text/html;profile=mcp-app';
 const resource = { uri, name: '配对', title: '配对', mimeType };
 const readTool = 'cloud_dot_settings_read';
@@ -16,10 +16,7 @@ function object(properties = {}) {
 }
 
 const appOnly = { ui: { visibility: ['app'] } };
-const originField = {
-  type: 'string', title: '中转服务器', maxLength: 512,
-  description: '填写自己的 HTTPS 站点根地址，例如 https://dot.example.com。留空不联网，换站前请先解除配对。'
-};
+const originField = { type: 'string', title: '中转服务器', maxLength: 512 };
 const values = object({ relayOrigin: {type: 'string'} });
 const notices = {
   invalid_relay: '请输入 HTTPS 站点根地址，可带端口。请勿包含用户名、密码、路径、查询参数或片段。',

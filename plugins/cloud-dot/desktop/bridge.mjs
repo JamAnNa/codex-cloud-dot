@@ -1,5 +1,5 @@
 // Included in the same ES module as the official MCP Apps SDK and mountPairing.
-const app = new CloudDotMcp.App({ name: 'Cloud DOT', version: '1.12.16' }, {});
+const app = new CloudDotMcp.App({ name: 'Cloud DOT', version: '1.12.17' }, {});
 let dispose, panelToken, finished = false;
 
 let activeTheme;
