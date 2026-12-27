@@ -158,3 +158,23 @@ test('oversize UTF-8 or escaped messages fit the transfer budget and retain the 
   assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 45 * 1024);
   assert.match(page.messages[0].text, /完整内容/);
 });
+
+test('saved public progress is opt-in, filtered, ordered and distinct from the final answer', async t => {
+  const items = [
+    {id:'s1',type:'reasoning',summary:['检查示例'],content:['private']},
+    {id:'a1',type:'agentMessage',phase:'commentary',text:'正在核对'},
+    {id:'a2',type:'agentMessage',phase:'partial_answer',text:'阶段结果'},
+    {id:'s2',type:'reasoning',summary:['private'],moderation:{display:{mode:'hide'}}},
+    {id:'a3',type:'agentMessage',phase:'final_answer',text:'完成'}
+  ];
+  const {catalog}=fixture(t, method => method==='thread/turns/list' && {
+    data:[{id:'turn',items,status:'completed'}],nextCursor:null
+  });
+  const page = await catalog.history(root.id,{progress:true});
+  assert.equal(page.messages.length,1);
+  const [answer] = page.messages;
+  assert.equal(answer.text,'完成');
+  assert.deepEqual(answer.progress.map(x=>x.text),['检查示例','正在核对','阶段结果']);
+  assert.doesNotMatch(JSON.stringify(page),/private/);
+  assert.equal((await catalog.history(root.id)).messages[0].progress,undefined);
+});

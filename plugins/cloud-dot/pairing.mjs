@@ -34,7 +34,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
   let channel, candidate, challenge, client, online = false, timer;
   let monitor, pairedElsewhere = false, approvalInProgress = false, lastSequence = 0;
   let joining = false, inFlight = 0;
-  let imageSupport = false, perThread = false, live = false, stopWatch;
+  let imageSupport = false, perThread = false, live = false, progressEnabled = false, stopWatch;
   const tasks = new Map();
   const isCurrent = () => store.isCurrent(bindingId);
   async function account() {
@@ -131,7 +131,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
 
   function notifyReady() {
     notify({ type: 'ready', busy: tasks.size > 0, scope, active: view.selected, images: imageSupport,
-      perThread, live, tasks: perThread ? Array.from(tasks.values(), taskState) : undefined });
+      perThread, live, progress:progressEnabled, tasks: perThread ? Array.from(tasks.values(), taskState) : undefined });
   }
 
   function report(task, state) {
@@ -234,16 +234,18 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
       const packet = { ...event, threadId, subscription };
       if (event.message) packet.message = bounded(event.message);
       notify(packet);
-    });
+    }, progressEnabled);
   }
 
   // Leave room for envelope fields, including escaped text and optional image handles.
-  function bounded({ text = '', images, actions, side }) {
+  function bounded({ text = '', images, actions, progress, side }) {
     const body = text.length > 9500 ? text.slice(0, 9500) + '\n\n（较长的回复已截断，全文请在电脑上查看。）' : text;
-    const item = { side, text: body, images: imageSupport ? images : undefined, actions: live ? actions : undefined };
+    const item = { side, text: body, images: imageSupport ? images : undefined, actions: live ? actions : undefined,
+      progress: progressEnabled ? progress : undefined };
     if (Buffer.byteLength(JSON.stringify(item)) > 60000) {
-      item.text = body.slice(0, 6000) + '\n（内容较长，全文请在电脑上查看。）';
+      item.text = body.slice(0, 4600) + '\n（内容较长，全文请在电脑上查看。）';
       item.images = item.images?.slice(0, 8);
+      while (item.images?.length && Buffer.byteLength(JSON.stringify(item)) > 60000) item.images.pop();
     }
     return item;
   }
@@ -253,7 +255,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
     if (!perThread && tasks.size && packet.type !== 'catalog') return fail(packet.id, problem('thread_busy'));
     const token = challenge;
     try {
-      const result = await view.navigate({ ...packet, actions: live });
+      const result = await view.navigate({ ...packet, actions: live, progress:progressEnabled });
       if (await isCurrent() && token === challenge) {
         notify({ type: 'result', id: packet.id, ...result });
         if (packet.type === 'select' || packet.type === 'create') observe(packet.id);
@@ -299,7 +301,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
       const answer = await view.send(threadId, text, {
         image,
         signal: deadline.signal,
-        allowSteer: perThread, actions: live,
+        allowSteer: perThread, actions: live, progress:progressEnabled,
         onSteerReady(steer) {
           task.steer = steer;
           report(task);
@@ -310,7 +312,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
       if (deadline.signal.aborted || !await isCurrent()) return;
       await account();
       const message = bounded(typeof answer === 'string' ? { text:answer } : answer);
-      if (!message.text && !message.images?.length && !message.actions?.length) message.text = '收到图片，请刷新手机页面查看。';
+      if (!message.text && !message.images?.length && !message.actions?.length && !message.progress?.length) message.text = '收到图片，请刷新手机页面查看。';
       result = { type:'reply', id, threadId, ...message };
     } catch (error) {
       result = { error: error || problem('unconfirmed') };
@@ -363,7 +365,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
       client = challenge = null;
       stopWatch?.();
       stopWatch = null;
-      imageSupport = perThread = live = false;
+      imageSupport = perThread = live = progressEnabled = false;
       lastSequence = 0;
       seen.clear();
       candidate = null;
@@ -409,6 +411,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
           imageSupport = packet.images === true;
           perThread = packet.perThread === true;
           live = perThread && packet.live === true;
+          progressEnabled = live && packet.progress === true;
           try { await account(); }
           catch { stopWatch?.(); notify({ type: 'locked' }); return; }
           notifyReady();

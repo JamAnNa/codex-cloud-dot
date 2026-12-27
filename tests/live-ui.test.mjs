@@ -176,3 +176,112 @@ test('resetting the preview for a phone follow-up retains both deliveries and on
   ui.live(null)
   assert.equal(list.textContent, '发起任务已送达补充说明已追加已完成')
 })
+
+const summary = { id: 's', kind: 'summary', text: '核对公开资料' }
+const plan = { id: 'p', kind: 'plan', text: '分两步处理', steps: [
+  { step: '查找示例', status: 'inProgress' }, { step: '整理说明', status: 'pending' },
+] }
+
+test('progress opens once, updates by ID, respects collapse and stays separate from tools and the answer', t => {
+  const { ui, list, timeline } = fixture(t)
+  const live = { stage: 'thinking', text: '', actions: [command] }
+  ui.live(live)
+  assert.equal(list.all('turn-progress').length, 0)
+  ui.live({ ...live, progress: [summary, plan] })
+  assert.equal(timeline.scrollTop, 800)
+  const section = list.all('turn-progress')[0]
+  const tools = list.all('turn-activity')[0]
+  assert.equal(section.open, true)
+  assert.equal(section.firstElementChild.tag, 'summary')
+  assert.equal(section.firstElementChild.textContent, '过程 · 2 条')
+  assert.match(section.textContent, /思考摘要核对公开资料计划分两步处理进行中查找示例待处理整理说明/)
+  expand(tools)
+  const row = section.all('progress-entry')[0]
+  const steps = section.all('plan-step')
+  timeline.scrollTop = 105
+  const revised = structuredClone(plan)
+  revised.steps[0].status = 'completed'
+  revised.steps[1].status = 'inProgress'
+  const progress = [{ ...summary, text: '已核对资料' }, revised, { id: 'c', kind: 'commentary', text: '正在整理' }]
+  ui.live({ ...live, progress })
+  assert.equal(timeline.scrollTop, 105)
+  assert.equal(section.all('progress-entry')[0], row)
+  assert.equal(section.all('plan-step')[0], steps[0])
+  assert.equal(section.all('plan-step')[1], steps[1])
+  assert.match(section.textContent, /已完成查找示例进行中整理说明进度说明正在整理/)
+  assert.doesNotMatch(section.textContent, /核对公开资料|待处理/)
+  assert.equal(tools.open, true)
+  section.open = false
+  section.ontoggle()
+  ui.addMessage({ side: 'me', text: '补充要求', progress })
+  const next = [{ id: 'r', kind: 'partial', text: '第一部分', truncated: true }, revised]
+  ui.live({ ...live, stage: 'writing', text: '结论', progress: next })
+  assert.equal(section.open, false)
+  assert.equal(list.all('turn-progress').length, 1)
+  expand(section)
+  assert.match(section.textContent, /阶段回复第一部分仅显示部分过程/)
+  assert.doesNotMatch(section.textContent, /已核对资料|正在整理|结论/)
+  assert.equal(section.all('plan-step')[0], steps[0])
+  ui.addMessage({ side: 'computer', text: '**最终答复**', actions: [command], progress })
+  ui.live(null)
+  assert.equal(section.open, false)
+  assert.equal(tools.open, true)
+  assert.equal(list.all('strong')[0].textContent, '最终答复')
+  assert.equal(list.all('live-status').length, 0)
+  expand(section)
+  assert.match(section.textContent, /已核对资料/)
+  assert.doesNotMatch(section.textContent, /第一部分|最终答复/)
+})
+
+test('live and historical progress only use public plain-text display fields', t => {
+  const { ui, list } = fixture(t)
+  const progress = [
+    { ...summary, text: '<img> #pair=privateFixture', content: 'privateFixture', raw: 'privateFixture' },
+    { ...plan, steps: [
+      { step: '[link](https://example.org/) ?grant=privateFixture', status: 'pending' },
+      { step: 'privateFixture', status: 'unknown' },
+    ] },
+    { id: 'c', kind: 'commentary', text: '**纯文本**', steps: [{ step: 'privateFixture', status: 'completed' }] },
+    { id: 'z', kind: 'reasoning', text: 'privateFixture' },
+    { id: 'x', kind: 'constructor', text: 'privateFixture' },
+    { id: 'y', kind: 'plan', steps: [null] }, null,
+  ]
+  ui.live({ stage: 'working', text: '', progress })
+  const section = list.all('turn-progress')[0]
+  assert.equal(section.all('progress-entry').length, 3)
+  assert.match(section.textContent, /<img> 已隐藏配对凭据/)
+  assert.match(section.textContent, /\*\*纯文本\*\*/)
+  assert.doesNotMatch(section.textContent, /privateFixture/)
+  for (const tag of ['a', 'img', 'button', 'strong']) assert.equal(section.all(tag).length, 0)
+  ui.addMessage({ side: 'computer', text: '完成' })
+  assert.equal(section.open, false)
+  expand(section)
+  assert.match(section.textContent, /思考摘要/)
+  ui.clearMessages()
+  ui.prependMessages([{ side: 'computer', text: '历史答复', progress }])
+  const previous = list.all('turn-progress')[0]
+  assert.equal(previous.open, false)
+  assert.equal(previous.children.length, 1)
+  expand(previous)
+  assert.equal(previous.textContent, section.textContent)
+  assert.doesNotMatch(list.textContent, /privateFixture/)
+})
+
+test('clearing, switching and reloading history do not carry progress to the next live turn', t => {
+  const { ui, list } = fixture(t)
+  const live = { stage: 'working', text: '', progress: [summary] }
+  ui.live(live)
+  ui.live({ ...live, progress: [] })
+  assert.equal(list.textContent, '正在处理')
+  assert.equal(list.all('turn-progress')[0].hidden, true)
+  ui.live(live)
+  ui.setThread({ thread: { id: 'b' } })
+  assert.equal(list.children.length, 0)
+  ui.prependMessages([{ side: 'computer', text: '旧答复', progress: [plan] }])
+  ui.live(live)
+  assert.deepEqual(list.all('turn-progress').map(entry => entry.open), [false, true])
+  ui.live(null)
+  ui.addMessage({ side: 'computer', text: '新答复', progress: [summary] })
+  assert.deepEqual(list.all('turn-progress').map(entry => entry.open), [false, false])
+  assert.equal(list.all('live-status').length, 0)
+})

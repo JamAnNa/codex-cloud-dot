@@ -1,8 +1,9 @@
+import { publicProgress } from './progress.mjs';
 import { turnActions } from './actions.mjs';
 import { withoutImages } from './media.mjs';
 
-// Preview only the public assistant item. Reasoning, tool output and approval
-// requests never enter the text buffer. The completed item is authoritative.
+// Only a visible final response goes in the answer buffer. Public progress
+// has its own projection, separate from tool output and approval requests.
 export function visibleAnswer(item) {
   return item?.type === 'agentMessage' && !item.hidden && item.visible !== false &&
     (item.phase == null || item.phase === 'final_answer') && !item.delivery &&
@@ -10,14 +11,17 @@ export function visibleAnswer(item) {
 }
 
 // One observer per selected conversation. UI packets contain no server RPCs.
-export function liveFeed({ threadId, emit, safeText, ownInput, ownTurn, historyIds = [] }) {
+export function liveFeed({ threadId, emit, safeText, ownInput, ownTurn, historyIds = [], progress = false, initial }) {
   let turn, timer, closed = false;
   const seen = new Set(historyIds);
 
   function reset(id) {
     clearTimeout(timer);
     timer = null;
-    turn = { id, stage: 'thinking', raw: '', sent: '', tools: new Map(), media: [], dirty: true };
+    const log = progress ? (initial?.turnId === id ? initial.log : publicProgress(safeText)) : null;
+    initial = null;
+    turn = { id, stage: 'thinking', raw: '', sent: '', tools: new Map(), media: [], dirty: true,
+      log, changed: Boolean(log) };
   }
 
   function flush() {
@@ -27,11 +31,13 @@ export function liveFeed({ threadId, emit, safeText, ownInput, ownTurn, historyI
     // spans multiple model tokens. Send only the changed suffix.
     let text = safeText(withoutImages(turn.raw)).slice(0, 9500).replace(/[\uD800-\uDBFF]$/, '');
     // Escaped control characters can cost six bytes each in the wire envelope.
-    if (Buffer.byteLength(JSON.stringify(text)) > 42500) text = text.slice(0, 6800).replace(/[\uD800-\uDBFF]$/, '');
+    if (Buffer.byteLength(JSON.stringify(text)) > 34000) text = text.slice(0, 5500).replace(/[\uD800-\uDBFF]$/, '');
     const offset = text.startsWith(turn.sent) ? turn.sent.length : 0;
-    if (text === turn.sent && turn.stage === turn.last && !turn.dirty) return;
+    if (text === turn.sent && turn.stage === turn.last && !turn.dirty && !turn.changed) return;
     const actions = turn.dirty ? turnActions([...turn.tools.values()], safeText) : undefined;
-    emit({ type:'live', turnId:turn.id, stage:turn.stage, offset, delta:text.slice(offset), actions });
+    const progress = turn.changed ? turn.log.snapshot() : undefined;
+    emit({ type:'live', turnId:turn.id, stage:turn.stage, offset, delta:text.slice(offset), actions, progress });
+    turn.changed = false;
     turn.sent = text;
     turn.dirty = false;
     turn.last = turn.stage;
@@ -71,11 +77,17 @@ export function liveFeed({ threadId, emit, safeText, ownInput, ownTurn, historyI
       if (!ownTurn(turnId)) {
         const items = [...finished.tools.values(), ...finished.media];
         if (finished.final) items.push(finished.final);
-        emit({ type:'desktop_end', turnId, turn:{ id:turnId, status:params.turn.status, items } });
+        emit({ type:'desktop_end', turnId, turn:{ id:turnId, status:params.turn.status, items },
+          progress:finished.log?.snapshot() });
       }
       return;
     }
-    if (method === 'item/agentMessage/delta') {
+    if (method === 'turn/plan/updated') {
+      if (turn.log?.plan(params)) turn.changed = true;
+      else return;
+    } else if (turn.log?.delta(method, params)) {
+      turn.changed = true;
+    } else if (method === 'item/agentMessage/delta') {
       if (!turn.item || turn.item !== params.itemId || typeof params.delta !== 'string') return;
       turn.raw = (turn.raw + params.delta).slice(0, 12000);
       turn.stage = 'writing';
@@ -88,11 +100,13 @@ export function liveFeed({ threadId, emit, safeText, ownInput, ownTurn, historyI
       const { item } = params;
       if (!item?.id) return;
       const started = method === 'item/started';
+      if (turn.log?.item(item, started)) turn.changed = true;
       if (item.type === 'userMessage') {
         if (started || seen.has(item.id) || item.hidden || item.visible === false || item.delivery ||
             item.moderation?.moderated || (item.moderation?.display && item.moderation.display.mode !== 'show')) return;
         seen.add(item.id);
         if (seen.size > 256) seen.delete(seen.values().next().value);
+        turn.log?.resetInput();
         turn.raw = '';
         turn.final = turn.item = null;
         turn.stage = 'thinking';
@@ -120,5 +134,9 @@ export function liveFeed({ threadId, emit, safeText, ownInput, ownTurn, historyI
     schedule();
   }
 
+  if (progress && initial?.turnId) {
+    reset(initial.turnId);
+    schedule();
+  }
   return { receive, current: id => !closed && turn?.id === id, close() { closed = true; clearTimeout(timer); turn = null; seen.clear(); } };
 }

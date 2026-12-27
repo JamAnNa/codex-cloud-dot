@@ -141,6 +141,22 @@ function approvals(t, issue, decide, options = {}) {
   return { result, replies, reviews, statuses };
 }
 
+test('a resumed command snapshot keeps the original one-time approval valid', async t => {
+  const { result, replies, reviews } = approvals(t, ({ notify, request, complete }) => {
+    for (let i = 0; i < 2; i++) {
+      notify('item/started', { item: {
+        id: 'cmd', type: 'commandExecution', status: 'inProgress', command: command.command, cwd: command.cwd
+      } });
+      request(0, commandApproval, { ...command, kind:'command', environmentId:'local' });
+    }
+    setImmediate(complete);
+  }, () => 'decline');
+  assert.equal(await result, 'done');
+  assert.equal(reviews.length, 1);
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].result.decision, 'decline');
+});
+
 test('only explicit one-time decisions answer the exact server request once', async t => {
   const { result, replies, reviews } = approvals(t, ({ notify, request, file, complete }) => {
     notify('item/started', { item: {

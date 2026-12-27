@@ -57,6 +57,7 @@ export function createPhone({ origin, ui, store, socket }) {
     preview.text = preview.text.slice(0, data.offset) + data.delta;
     preview.stage = data.stage;
     if (Array.isArray(data.actions)) preview.actions = data.actions;
+    if (Array.isArray(data.progress)) preview.progress = data.progress;
     ui.live?.(preview);
     if (first) render('online');
   }
@@ -327,7 +328,7 @@ export function createPhone({ origin, ui, store, socket }) {
           client = crypto.randomUUID();
           challenge = data.challenge;
           if (pairing) await send({ type: 'pair', scope, secret: pairing.next });
-          else await send({ type: 'hello', scope: saved?.scope, images: isDevice(), perThread: isDevice(), live: isDevice() && typeof ui.live === 'function' });
+          else await send({ type: 'hello', scope: saved?.scope, images: isDevice(), perThread: isDevice(), live: isDevice() && typeof ui.live === 'function', progress: isDevice() && typeof ui.live === 'function' });
           return;
         }
         if (!client || data.client !== client || data.challenge !== challenge) return;
@@ -484,7 +485,7 @@ export function createPhone({ origin, ui, store, socket }) {
         } else notices.set(key, note);
       } else if (current) {
         ui.updateMessage(data.id, follow ? '已追加到当前任务' : '已送达');
-        if (!follow) ui.addMessage({ side: 'computer', text: data.text, images: data.images, actions: data.actions });
+        if (!follow) ui.addMessage({ side: 'computer', text: data.text, images: data.images, actions: data.actions, progress: data.progress });
       }
       if (current && !follow) clearLive();
       if (isDevice() && data.type === 'reply' && !listing) list(catalog.query);

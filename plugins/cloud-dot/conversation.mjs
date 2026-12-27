@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join, relative } from 'node:path';
 import { Duplex } from 'node:stream';
+import { isDeepStrictEqual } from 'node:util';
 import WebSocket from './vendor/ws/wrapper.mjs';
 import { command, localOptions } from './host.mjs';
 import { validId } from './wake.mjs';
@@ -103,7 +104,7 @@ export async function sendTurn(threadId, text, options = {}) {
 
 // Only the creator can stream the initial reply for an unsaved thread.
 export async function sendConnectedTurn(ws, threadId, text,
-  { signal, onStatus, onApproval, image, onImage, allowSteer = false, onSteerReady, onClientInput, onAction } = {}, mode = 'resume') {
+  { signal, onStatus, onApproval, image, onImage, allowSteer = false, onSteerReady, onClientInput, onAction, progress } = {}, mode = 'resume') {
   validate(threadId, text, image);
   if (signal?.aborted) throw failure('aborted');
   const home = localOptions.env.CODEX_HOME;
@@ -316,7 +317,7 @@ export async function sendConnectedTurn(ws, threadId, text,
         if (step === 'thread/turns/list' && method === 'turn/completed') finish('steer_failed');
         return;
       }
-      if (id === undefined && !['thread/status/changed', 'item/started', 'item/completed',
+      if (id === undefined && !['turn/plan/updated', 'thread/status/changed', 'item/started', 'item/completed',
         'item/fileChange/patchUpdated', 'serverRequest/resolved', 'turn/completed'].includes(method)) return;
       // Notifications can overtake the response to turn/start or turn/steer.
       if (!turnId) {
@@ -344,9 +345,16 @@ export async function sendConnectedTurn(ws, threadId, text,
         return;
       }
       if (method !== 'turn/completed' && params.turnId !== turnId) return;
+      if (method === 'turn/plan/updated') {
+        if (!expectedTurnId || matched) progress?.plan(params);
+        return;
+      }
       if (method === 'item/started') {
         const { item } = params;
         if (item.status === 'inProgress' && ['commandExecution', 'fileChange'].includes(item.type)) {
+          // A mid-turn resume can repeat the same item and approval request.
+          // Invalidate only if the content actually differs.
+          if (isDeepStrictEqual(items.get(item.id), item)) return;
           dismissItem(item.id, true);
           items.set(item.id, item);
         }
@@ -363,6 +371,7 @@ export async function sendConnectedTurn(ws, threadId, text,
         if (item.type === 'userMessage') return userMessage(item.clientId);
         // A joined turn can still be streaming a reply to the previous input.
         if (expectedTurnId && !matched) return;
+        progress?.item(item);
         if (onAction && ['commandExecution','fileChange'].includes(item.type)) onAction(item);
         if (onImage && (item.type === 'imageView' || item.type === 'imageGeneration')) {
           if (item.type === 'imageGeneration' && item.status === 'completed' && !item.failure) generated = true;

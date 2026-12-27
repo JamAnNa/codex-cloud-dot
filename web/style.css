@@ -298,12 +298,13 @@ body.in-chat {
   background: var(--ink);
 }
 .live-text:not(:empty) + .live-status { margin-top: 10px; }
-.turn-activity {
+.turn-activity, .turn-progress {
   border: 0;
   font-size: .86rem;
   color: var(--muted);
   margin-block: -8px 4px;
 }
+.turn-activity:not([hidden]) + .turn-progress { margin-top: 0; }
 .activity-summary {
   min-height: 44px;
   width: fit-content;
@@ -311,11 +312,32 @@ body.in-chat {
   border-radius: 5px;
 }
 .activity-summary::after { flex: none; }
-.turn-action {
+.turn-action, .progress-entry {
   padding: 0 0 14px 12px;
   border-left: 2px solid var(--line);
 }
-.turn-action:last-child { padding-bottom: 0; margin-bottom: 14px; }
+.turn-action:last-child, .progress-entry:last-child { padding-bottom: 0; margin-bottom: 14px; }
+.progress-title { font-size: .81rem; font-weight: 550; }
+.progress-text, .step-text {
+  color: var(--ink);
+  white-space: pre-wrap;
+  font-size: .91rem;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.progress-text:not(:empty) { margin-top: 3px; }
+.progress-entry :is(p, ol):empty { display: none; }
+.progress-plan { padding: 0; margin-top: 7px; }
+.progress-plan .plan-step {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 10px;
+}
+.plan-step + .plan-step { margin-top: 5px; }
+.step-status { font-size: .81rem; }
+.plan-step[data-status="completed"] .step-status { color: var(--added); }
+.plan-step[data-status="inProgress"] .step-status { color: var(--link); font-weight: 550; }
 .action-title { font-weight: 550; }
 .action-title[data-status="failed"] { color: var(--danger); }
 .action-title[data-status="declined"], .action-note { color: var(--attention); }

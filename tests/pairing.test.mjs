@@ -258,6 +258,27 @@ for (const live of [false, true]) {
   });
 }
 
+test('public progress survives a live preview, the mobile reply and desktop history without mixing with the answer', async t => {
+  const pair = await pairedThreads(t, {live:true});
+  assert.equal(pair.first.options.progress,true);
+  const [{publish}]=pair.watches;
+  const turnId=randomUUID();
+  const progress=[{id:'p1',kind:'summary',text:'检查示例'}];
+  await publish({type:'live',turnId,stage:'thinking',offset:0,delta:'',progress});
+  await until(()=>pair.preview?.progress?.length,'public progress delivered');
+  await publish({type:'live',turnId,stage:'writing',offset:0,delta:'答复'});
+  await until(()=>pair.preview?.text==='答复','reply started');
+  assert.deepEqual(pair.preview.progress,progress);
+  pair.first.resolve({text:'最终答复',progress});
+  await until(()=>!pair.view.working,'terminal progress');
+  assert.deepEqual(pair.messages.at(-1).progress,progress);
+  assert.equal(pair.messages.at(-1).text,'最终答复');
+  const message={side:'computer',text:'电脑答复',progress};
+  await publish({type:'desktop_end',turnId:randomUUID(),message,status:'completed'});
+  await until(()=>pair.messages.at(-1)?.text===message.text,'desktop result');
+  assert.deepEqual(pair.messages.at(-1),message);
+});
+
 test('a desktop turn streams suffixes and delivers one input and one final reply with actions', async t => {
   const pair = await pairedThreads(t, {live:true, startA:false});
   const [{publish}] = pair.watches;

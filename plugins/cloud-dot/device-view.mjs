@@ -68,7 +68,7 @@ export function deviceView(catalog, initialThread) {
       throw problem('list_changed');
     }
     const row = await catalog.get(id);
-    const page = await catalog.history(id, { actions: packet.actions === true, cursor: packet.type === 'older' ? historyCursor : undefined });
+    const page = await catalog.history(id, { actions: packet.actions === true, progress: packet.progress === true, cursor: packet.type === 'older' ? historyCursor : undefined });
     selected = id;
     selectedLoaded = true;
     historyCursor = page.nextCursor;

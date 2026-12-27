@@ -1,3 +1,4 @@
+import { publicProgress } from './progress.mjs';
 // Private client for one local Codex profile. The phone never supplies RPC methods or filters.
 import { createHash } from 'node:crypto';
 import { isAbsolute, relative, resolve } from 'node:path';
@@ -194,20 +195,29 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
     return brief(thread);
   }
 
-  async function project(thread, turn, live, actions) {
+  function historyProgress(turn) {
+    const log = publicProgress(safeText);
+    for (const item of turn.items) log.item(item);
+    if (Array.isArray(turn.plan)) log.plan(turn);
+    return log;
+  }
+
+  async function project(thread, turn, live, actions, progress) {
     const messages = await media.messages(thread, turn, safeText, live);
-    if (actions) {
-      const details = turnActions(turn.items, safeText);
-      if (details.length) {
-        const last = messages.at(-1);
-        if (last?.side === 'computer') last.actions = details;
-        else if (turn.status !== 'inProgress') messages.push({ side: 'computer', text: '', actions: details });
+    const details = actions ? turnActions(turn.items, safeText) : [];
+    if ((details.length || progress?.length) && turn.status !== 'inProgress') {
+      let last = messages.at(-1);
+      if (last?.side !== 'computer') {
+        last = {side:'computer',text:''};
+        messages.push(last);
       }
+      if (details.length) last.actions = details;
     }
+    if (progress && messages.at(-1)?.side === 'computer') messages.at(-1).progress = progress;
     return messages;
   }
 
-  async function history(id, { cursor, actions = false } = {}) {
+  async function history(id, { cursor, actions = false, progress = false } = {}) {
     const thread = await get(id);
     media.select(id);
     if (fresh.has(id)) return { messages: [], nextCursor: null };
@@ -221,9 +231,15 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
       if (!cursor) {
         const latest = page.data[0];
         recent = { id, historyIds: latest?.items.filter(item => item.type === 'userMessage').map(item => item.id) ?? [] };
+        if (progress && latest?.status === 'inProgress') {
+          recent.initial = {turnId:latest.id, log:historyProgress(latest)};
+        }
       }
       const out = { messages: [], nextCursor: page.nextCursor ?? null };
-      for (const turn of page.data.reverse()) out.messages.push(...await project(thread, turn, false, actions));
+      for (const turn of page.data.reverse()) {
+        const entries = progress && turn.status !== 'inProgress' ? historyProgress(turn).snapshot() : undefined;
+        out.messages.push(...await project(thread, turn, false, actions, entries));
+      }
       await identity();
       if (size(out) <= budget) return out;
       if (page.data.length === 1) return fitTurn(out);
@@ -233,12 +249,15 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
 
   // Observe only the phone's selected, authorized thread. A read never takes a
   // writer from another process. Attach only to a thread already in this service.
-  function watch(threadId, publish) {
+  function watch(threadId, publish, progress = false) {
     observer?.close();
     let stopped = false, subscribing = false, subscribed = false, thread;
     let queue = Promise.resolve(), authorizedTurn;
+    // Full history has completed items only. A mid-turn selection also needs
+    // the SDK's item/started snapshot, including for a phone-originated turn.
+    const initial = progress && recent?.id === threadId ? recent.initial : undefined;
     const feed = liveFeed({
-      threadId, safeText,
+      threadId, safeText, progress, initial,
       historyIds: recent?.id === threadId ? recent.historyIds : [],
       ownInput: id => mobileInput.has(id),
       ownTurn: () => sending.has(threadId),
@@ -256,7 +275,7 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
           const input = event.type === 'desktop_input';
           const turn = input ? { items:[event.item], status:'inProgress' } : event.turn;
           const row = thread ?? await get(threadId);
-          const [message] = await project(row, turn, !input, !input);
+          const [message] = await project(row, turn, !input, !input, event.progress);
           await identity();
           if (stopped || closed) return;
           if (message || !input) await publish({ type:event.type, turnId:event.turnId,
@@ -278,7 +297,8 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
       unsubscribe();
     };
     async function subscribe() {
-      if (stopped || closed || subscribed || subscribing || sending.has(threadId) || fresh.has(threadId)) return;
+      if (stopped || closed || subscribed || subscribing || fresh.has(threadId)) return;
+      if (sending.has(threadId) && !initial) return;
       subscribing = true;
       try {
         thread = await get(threadId);
@@ -286,8 +306,10 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
         const loaded = await request('thread/loaded/list', {});
         if (stopped || !loaded.data.includes(threadId)) return;
         const read = await request('thread/read', {threadId, includeTurns:false});
-        if (stopped || read.thread?.id !== threadId || !['idle','active'].includes(read.thread.status?.type) ||
-            sending.has(threadId)) return;
+        const status = read.thread?.status;
+        if (stopped || read.thread?.id !== threadId || !['idle','active'].includes(status?.type)) return;
+        if (sending.has(threadId) && (!initial || !feed.current(initial.turnId) || status.type !== 'active' ||
+            status.activeFlags?.includes('waitingOnApproval') || status.activeFlags?.includes('waitingOnUserInput'))) return;
         const reply = await request('thread/resume', {threadId, excludeTurns:true});
         subscribed = reply.thread?.id === threadId;
         if (stopped) unsubscribe();
@@ -349,8 +371,9 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
         return decision;
       });
       const items = [];
+      const progress = options.progress ? publicProgress(safeText) : null;
       const answer = await sendConnectedTurn(proxy.ws, id, text,
-        { ...options, onSteerReady: exposeSteer, onApproval: guarded, onImage: item => items.push(item),
+        { ...options, progress, onSteerReady: exposeSteer, onApproval: guarded, onImage: item => items.push(item),
           onClientInput: clientId => { clients.add(clientId); mobileInput.add(clientId); },
           onAction: item => {
             if (!options.actions) return;
@@ -361,10 +384,10 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
       fresh.delete(id);
       await identity();
       items.push({ type: 'agentMessage', text: answer });
-      const [message] = await project(thread, { items, status:'completed' }, true, options.actions);
+      const [message] = await project(thread, { items, status:'completed' }, true, options.actions, progress?.snapshot());
       await identity();
       if (!message) throw failure('no_reply');
-      if (message.actions) return { text: message.text, images: message.images, actions: message.actions };
+      if (message.actions || message.progress) return { text: message.text, images: message.images, actions: message.actions, progress: message.progress };
       return message.images ? { text: message.text, images: message.images } : message.text;
     } catch (error) {
       if (closed === 'account_changed') throw failure(closed);

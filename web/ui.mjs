@@ -12,6 +12,8 @@ const stages = {
 }
 const actionStates = { running: '进行中', completed: '已完成', failed: '失败', declined: '已拒绝' }
 const changeKinds = { add: '新增', delete: '删除', update: '修改' }
+const progressKinds = { summary: '思考摘要', commentary: '进度说明', partial: '阶段回复', plan: '计划' }
+const stepStates = { pending: '待处理', inProgress: '进行中', completed: '已完成' }
 
 function node(tag, className, text) {
   const element = document.createElement(tag)
@@ -83,43 +85,120 @@ function actionRow() {
   return { item, update }
 }
 
-// One native disclosure per turn. Long histories pay for the diffs only on demand.
-function activity() {
-  const details = node('details', 'turn-activity')
+// Open disclosures retain existing DOM nodes by item ID. A closed history entry
+// doesn't need the potentially long list of steps or diff blocks until opened.
+function turnDetails(className, createRow) {
+  const details = node('details', className)
   const summary = node('summary', 'activity-summary')
   details.setAttribute('aria-live', 'off')
   details.append(summary)
-  let actions = []
+  let entries = []
   const rows = new Map()
   function paint() {
     if (!details.open) return
-    actions.forEach((action, index) => {
-      const row = rows.get(action.id) || actionRow()
-      rows.set(action.id, row)
-      row.update(action)
+    entries.forEach((entry, index) => {
+      const row = rows.get(entry.id) || createRow()
+      rows.set(entry.id, row)
+      row.update(entry)
       const current = details.children[index + 1]
       if (row.item !== current) details.insertBefore(row.item, current || null)
     })
   }
   details.ontoggle = paint
-  function update(next = []) {
-    actions = next
-    const ids = new Set(actions.map(action => action.id))
+  function update(next, label) {
+    entries = next
+    const ids = new Set(entries.map(entry => entry.id))
     for (const [id, row] of rows) {
       if (ids.has(id)) continue
       row.item.remove()
       rows.delete(id)
     }
-    if (details.hidden !== !actions.length) details.hidden = !actions.length
-    const commands = actions.filter(action => action.kind === 'command').length
-    const files = actions.length - commands
-    const failed = actions.filter(action => action.status === 'failed').length
-    const declined = actions.filter(action => action.status === 'declined').length
-    setText(summary, [commands && commands + ' 条命令', files && files + ' 次文件变更',
-      failed && failed + ' 项失败', declined && declined + ' 项已拒绝'].filter(Boolean).join(' · '))
+    if (details.hidden !== !entries.length) details.hidden = !entries.length
+    setText(summary, label)
     paint()
   }
   return { details, update }
+}
+
+function updateActivity(row, value) {
+  const actions = Array.isArray(value) ? value : []
+  if (!row.tools) {
+    if (!actions.length) return
+    row.tools = turnDetails('turn-activity', actionRow)
+    row.item.insertBefore(row.tools.details, row.progress?.details || row.body)
+  }
+  const commands = actions.filter(action => action.kind === 'command').length
+  const files = actions.length - commands
+  const failed = actions.filter(action => action.status === 'failed').length
+  const declined = actions.filter(action => action.status === 'declined').length
+  row.tools.update(actions, [commands && commands + ' 条命令', files && files + ' 次文件变更',
+    failed && failed + ' 项失败', declined && declined + ' 项已拒绝'].filter(Boolean).join(' · '))
+}
+
+// Only public display fields can enter the disclosure, even when it is closed.
+function progressEntries(progress) {
+  const entries = new Map()
+  if (!Array.isArray(progress)) return []
+  for (const value of progress) {
+    if (!value || typeof value.id !== 'string' || !value.id ||
+        typeof value.kind !== 'string' || !Object.hasOwn(progressKinds, value.kind)) continue
+    const text = typeof value.text === 'string' ? redactPairing(value.text) : ''
+    const steps = []
+    if (value.kind === 'plan' && Array.isArray(value.steps)) {
+      for (const step of value.steps) {
+        if (typeof step?.step !== 'string' || !step.step.trim() ||
+            typeof step.status !== 'string' || !Object.hasOwn(stepStates, step.status)) continue
+        steps.push({ step: redactPairing(step.step), status: step.status })
+      }
+    }
+    if (text.trim() || steps.length) {
+      entries.set(value.id, { id: value.id, kind: value.kind, text, steps, truncated: value.truncated === true })
+    }
+  }
+  return [...entries.values()]
+}
+
+function progressRow() {
+  const item = node('div', 'progress-entry')
+  const title = node('p', 'progress-title')
+  const body = node('p', 'progress-text')
+  const plan = node('ol', 'progress-plan')
+  const note = node('p', 'action-note')
+  body.dir = 'auto'
+  item.append(title, body, plan, note)
+  function update({ kind, text, steps, truncated }) {
+    setText(title, progressKinds[kind])
+    setText(body, text)
+    steps.forEach(({ step, status }, index) => {
+      let row = plan.children[index]
+      if (!row) {
+        row = node('li', 'plan-step')
+        row.append(node('span', 'step-status'), node('span', 'step-text'))
+        plan.append(row)
+      }
+      if (row.dataset.status !== status) row.dataset.status = status
+      setText(row.children[0], stepStates[status])
+      setText(row.children[1], step)
+    })
+    while (plan.children.length > steps.length) plan.children[steps.length].remove()
+    setText(note, truncated ? '仅显示部分过程，请在电脑上查看完整记录。' : '')
+  }
+  return { item, update }
+}
+
+function updateProgress(row, progress, live) {
+  const entries = progressEntries(progress)
+  if (!row.progress) {
+    if (!entries.length) return
+    row.progress = turnDetails('turn-progress', progressRow)
+    // Only set open on the first snapshot. A manual collapse lasts for this turn.
+    row.progress.details.open = live
+    row.item.insertBefore(row.progress.details, row.body)
+  }
+  if (live || progress !== undefined) {
+    row.progress.update(entries, entries.length ? '过程 · ' + entries.length + ' 条' : '')
+  }
+  if (!live) row.progress.details.open = false
 }
 
 // Device rather than screen width, so rotating a phone never reveals the installer.
@@ -508,14 +587,12 @@ export function mount(handlers) {
     return container
   }
 
-  function messageRow(side, withActivity) {
+  function messageRow(side) {
     const item = node('li', side === 'me' || side === 'computer' ? side : 'system')
     const body = node('div', 'message-body')
-    const tools = side === 'computer' && withActivity ? activity() : null
-    if (tools) item.append(tools.details)
     body.dir = 'auto'
     item.append(body)
-    return { item, body, tools }
+    return { item, body }
   }
 
   function atBottom() {
@@ -533,7 +610,7 @@ export function mount(handlers) {
     if (!view.paired || view.phase === 'pairing') return
     const follow = atBottom()
     if (!liveRow) {
-      liveRow = messageRow('computer', true)
+      liveRow = messageRow('computer')
       liveRow.body.className = 'message-body live-text'
       // Announce stage changes, not the entire growing reply on each update.
       liveRow.body.setAttribute('aria-live', 'off')
@@ -543,20 +620,24 @@ export function mount(handlers) {
       el('empty').hidden = true
       messages.append(liveRow.item)
     }
-    liveRow.tools.update(snapshot.actions)
+    updateActivity(liveRow, snapshot.actions)
+    updateProgress(liveRow, snapshot.progress, true)
     setText(liveRow.body, redactPairing(snapshot.text))
     setText(liveRow.status, stages[snapshot.stage] || stages.working)
     if (follow) timeline.scrollTop = timeline.scrollHeight
   }
 
-  function messageItem({ id, side, text, state, images, actions }, row = messageRow(side, actions?.length)) {
-    const { item, body, tools } = row
+  function messageItem({ id, side, text, state, images, actions, progress }, row = messageRow(side)) {
+    const { item, body } = row
     if (row.status) {
       row.status.remove()
       body.className = 'message-body'
       body.removeAttribute('aria-live')
     }
-    tools?.update(actions)
+    if (side === 'computer') {
+      updateActivity(row, actions)
+      updateProgress(row, progress, false)
+    }
     renderRichText(body, text || '', { onPreview })
     if (Array.isArray(images)) {
       for (const image of images) if (image) body.append(messageImage(image))
