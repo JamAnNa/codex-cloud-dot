@@ -1,3 +1,4 @@
+import { setupPwa } from './pwa.mjs';
 import { mount } from './ui.mjs';
 import { createScanner } from './scanner.mjs';
 import { createPhone } from './phone.mjs';
@@ -26,8 +27,10 @@ function database(op, value) {
 }
 const store = {get: () => database('get'), put: v => database('put', v), remove: () => database('delete')};
 const ui = mount({
-  onScan: () => scanner.start(), onCancelScan: () => scanner.stop(),
-  onImage: file => scanner.scanImage(file), onDisconnect: () => phone.disconnect(),
+  onScan: () => navigator.onLine === false ? ui.toast('请先联网，再扫描配对二维码。') : scanner.start(),
+  onCancelScan: () => scanner.stop(),
+  onImage: file => navigator.onLine === false ? ui.toast('请先联网，再选择配对二维码。') : scanner.scanImage(file),
+  onDisconnect: () => phone.disconnect(),
   onRetry: () => phone.retry(), onSend: (text, image) => phone.submit(text, image),
   onImageLoad: id => phone.loadImage(id),
   onSelect: id => phone.select(id), onCreate: id => phone.create(id),
@@ -36,9 +39,15 @@ const ui = mount({
   onDecision: (id, choice) => phone.decide(id, choice)
 });
 const scanner = createScanner(ui, value => phone.pair(value));
-const phone = createPhone({origin: location.origin, ui, store, socket: url => new WebSocket(url)});
+const phone = createPhone({
+  origin:location.origin, ui, store, socket:url => new WebSocket(url),
+  onPush:state => pwa.sync(state), onUnpair:() => pwa.revoked(),
+  foreground:() => document.visibilityState === 'visible', online:() => navigator.onLine !== false
+});
+const pwa = setupPwa({phone,ui});
 window.addEventListener('pagehide', () => { scanner.stop(); phone.suspend(); });
 window.addEventListener('pageshow', event => { if (event.persisted) phone.retry(); });
+window.addEventListener('offline', () => { scanner.stop(); phone.retry(); });
 window.addEventListener('online', () => phone.retry());
 window.addEventListener('hashchange', clearLegacyFragment);
 clearLegacyFragment();

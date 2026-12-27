@@ -8,8 +8,30 @@
 | [qrcode-generator](https://www.npmjs.com/package/qrcode-generator/v/2.0.4) | 2.0.4 | 电脑本地生成二维码 | [MIT](plugins/cloud-dot/vendor/qrcode.LICENSE) |
 | [jsQR](https://www.npmjs.com/package/jsqr/v/1.4.0) | 1.4.0 | 在手机本地识别二维码 | [Apache-2.0](web/vendor/jsqr.LICENSE.txt) |
 | [ws](https://www.npmjs.com/package/ws/v/8.23.4) | 8.23.4 | 电脑端 WebSocket 客户端 | [MIT](plugins/cloud-dot/vendor/ws/LICENSE) |
+| [web-push](https://www.npmjs.com/package/web-push/v/4.0.0) | 4.0.0 | 电脑端生成 VAPID 密钥、签名并加密 Web Push 通知 | [MPL-2.0 及随附依赖许可](plugins/cloud-dot/vendor/web-push/LICENSE) |
 | [gorilla/websocket](https://github.com/gorilla/websocket/tree/v1.5.3) | 1.5.3 | Go 中转服务 | [BSD-2-Clause](relay/websocket.LICENSE) |
 
 桌面安装包包含 [Node.js 24.24.0](https://nodejs.org/dist/v24.24.0/) 的平台可执行文件与原始许可文件 `runtime/LICENSE`。该运行时仅由插件使用，不添加到系统路径。
 
 JavaScript 依赖来自对应版本 npm 发布包，校验 npm 官方注册表的 SHA-512 完整性值后提取。Go 依赖由 `relay/go.mod` 和 `relay/go.sum` 固定。
+
+## Web Push 依赖
+
+插件随附的 `vendor/web-push/index.cjs` 由 esbuild 0.28.2 在独立构建目录生成。它只引入 [web-push 4.0.0 源码](https://github.com/web-push-libs/web-push/tree/v4.0.0/src) 中的 VAPID 与加密模块及其运行依赖。`http_ece` 的解密函数用于离线测试，构建时关闭密钥调试输出。用户安装和运行时无需 npm。
+
+[随包许可文件](plugins/cloud-dot/vendor/web-push/LICENSE) 列出所有打包组件的源码下载地址、版本、SHA-512 完整性值和许可。按这些版本准备依赖后，将下列入口保存为 `entry.mjs`。
+
+```js
+export {generateVAPIDKeys, getVapidHeaders} from "./node_modules/web-push/src/vapid-helper.js";
+export {encrypt} from "./node_modules/web-push/src/encryption-helper.js";
+export {decrypt} from "http_ece";
+```
+
+用下列参数打包。保留原始许可和源码地址，并确认成品只依赖 Node 内置模块。
+
+```sh
+esbuild entry.mjs --bundle --platform=node --target=node24 --format=cjs --minify \
+  --legal-comments=inline --define:process.env.ECE_KEYLOG='"0"' \
+  --banner:js='/* web-push 4.0.0, MPL-2.0. Copyright 2015 Marco Castelluccio. See LICENSE for sources and all notices. */' \
+  --outfile=index.cjs
+```

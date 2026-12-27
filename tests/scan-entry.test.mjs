@@ -324,6 +324,7 @@ test('old fragments are removed on load and navigation without supplying pairing
   await copyFile(new URL('../web/app.mjs', import.meta.url), join(root, 'app.mjs'));
   await writeFile(join(root, 'ui.mjs'), 'export const mount = () => ({toast: text => notices.push(text)});');
   await writeFile(join(root, 'phone.mjs'), 'export const createPhone = () => ({init: async (...args) => calls.push(args)});');
+  await writeFile(join(root, 'pwa.mjs'), 'export const setupPwa = () => ({});');
   await writeFile(join(root, 'scanner.mjs'), 'export const createScanner = () => ({});');
   const notices = [], calls = [], replaced = [];
   mockGlobal(t, 'notices', notices);

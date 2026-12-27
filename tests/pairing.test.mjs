@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { generateKeys } from '../plugins/cloud-dot/push-sender.mjs';
 import { screenshot } from './fixture-image.mjs';
 import { mkdtemp, copyFile, unlink, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -106,7 +107,7 @@ function localRelay() {
 
 // Restore the same synthetic device on both ends. Only the catalog is mocked,
 // so selecting a thread, sending a turn and reconnecting exercise both peers.
-async function pairedThreads(t, {live = false, startA = true, trace = false} = {}) {
+async function pairedThreads(t, {live = false, startA = true, trace = false, push} = {}) {
   const wire = localRelay(), setupFrames = [], handshake = {};
   function relay(url) {
     const ws = wire(url);
@@ -125,7 +126,16 @@ async function pairedThreads(t, {live = false, startA = true, trace = false} = {
   const restored = {bindingId:randomUUID(), identity:'fixture', secret:secret(), relayOrigin:testOrigin};
   const desktop = await startPairing(null, {
     origin:testOrigin, socket:relay, restored,
-    store:{isCurrent:async id => id === restored.bindingId},
+    pushSender: push && (async (_, __, kind) => {
+      push.received.push(kind);
+      return 'sent';
+    }),
+    store:{isCurrent:async id => id === restored.bindingId,
+      ...push && {
+        readPush:async () => push.record,
+        writePush:async (id,record) => { push.record=structuredClone(record);return true; },
+        clearPush:async () => { push.record=null;return true; }
+      }},
     createCatalog:() => ({
       identity:async () => restored.identity,
       list:async () => ({threads:rows}),
@@ -164,7 +174,9 @@ async function pairedThreads(t, {live = false, startA = true, trace = false} = {
   if (live) ui.live = snapshot => previews.push(structuredClone(snapshot));
   t.after(() => {phone?.suspend(); desktop.close();});
   async function open() {
-    phone = createPhone({origin:testOrigin, ui, store, socket:url => socket = relay(url)});
+    phone = createPhone({origin:testOrigin, ui, store, socket:url => socket = relay(url),
+      onPush:push && (state=>{push.state=state;}), foreground:() => push?.visible
+    });
     await phone.init();
   }
   async function reconnect(reload) {
@@ -237,6 +249,48 @@ async function pairedThreads(t, {live = false, startA = true, trace = false} = {
     }
   };
 }
+
+function fakeSubscription() {
+  return {endpoint:'https://fcm.googleapis.com/fcm/send/fixture-only',
+    keys:{p256dh:generateKeys().publicKey, auth:randomBytes(16).toString('base64url')}};
+}
+
+test('explicit opt-in, closing the phone, approval and completion use only two fixed notification kinds',async t=>{
+  const push={received:[],record:null,visible:false};
+  const pair=await pairedThreads(t,{push});
+  assert.equal(push.state.enabled,false);
+  assert.equal(push.record,null);
+  const key=push.state.key;
+  assert.ok(key);
+  assert.deepEqual(Object.keys(push.state).sort(),['enabled','key']);
+  await assert.rejects(pair.phone.setPush(fakeSubscription(),'other-key'));
+  await assert.rejects(pair.phone.setPush({endpoint:'bad'},key));
+  assert.equal(push.record,null);
+  await pair.phone.setPush(fakeSubscription(),key);
+  assert.equal(push.record.keys.publicKey,key);
+  assert.notEqual(push.record.keys.privateKey,key);
+  pair.phone.suspend();
+  const control=new AbortController();
+  const review=pair.first.options.onApproval({kind:'command',command:'never include this text'},control.signal);
+  await until(()=>push.received.length>0,'offline approval notification');
+  control.abort();
+  await assert.rejects(review);
+  pair.replyA();
+  await until(()=>push.received.length===2,'offline task completion notification');
+  assert.deepEqual(push.received,['approval','completed']);
+});
+
+test('foreground receipt suppresses push and opt-out removes the device subscription',async t=>{
+  const push={received:[],record:null,visible:true};
+  const pair=await pairedThreads(t,{push});
+  await pair.phone.setPush(fakeSubscription(),push.state.key);
+  pair.replyA();
+  await until(()=>!pair.view.working,'received reply');
+  await wait(2100);
+  assert.deepEqual(push.received,[]);
+  await pair.phone.setPush(null);
+  assert.equal(push.record,null);
+});
 
 const fixtureActions = [
   {id:'cmd', kind:'command', status:'completed', command:'Get-Location', cwd:'/fixture'},

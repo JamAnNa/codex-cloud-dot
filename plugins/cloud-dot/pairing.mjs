@@ -5,6 +5,7 @@ import { connect, credentials, qrPayload, secret } from './link.mjs';
 import { deviceView, problem } from './device-view.mjs';
 import { validImage } from './media.mjs';
 import { validId } from './wake.mjs';
+import { notifications } from './notifications.mjs';
 import { normalizeRelayOrigin } from './relay-settings.mjs';
 
 const inviteLife = 180000;
@@ -17,7 +18,7 @@ function qrImage(payload) {
   return qr.createDataURL(6, 24);
 }
 
-export async function startPairing(threadId, { origin, store, createCatalog, restored, ensureHost, onClose = () => {},
+export async function startPairing(threadId, { origin, store, createCatalog, restored, ensureHost, onClose = () => {}, pushSender,
   socket = url => new WebSocket(url, { perMessageDeflate: false, maxPayload: 65536, handshakeTimeout: 10000 })
 } = {}) {
   if (threadId != null && !validId(threadId)) throw Error('invalid_thread');
@@ -36,6 +37,16 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
   let joining = false, inFlight = 0;
   let imageSupport = false, perThread = false, live = false, progressEnabled = false, stopWatch;
   const tasks = new Map();
+  let pushOffer;
+  const reminders = notifications({
+    store, binding:() => bindingId, origin:relayOrigin, send:pushSender,
+    expired(key) {
+      if (pushOffer) {
+        pushOffer.enabled = false;
+        notify({type:'push_expired',key});
+      }
+    }
+  });
   const isCurrent = () => store.isCurrent(bindingId);
   async function account() {
     try {
@@ -90,6 +101,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
     if (phase === 'closed') return;
     phase = 'closed';
     stopWatch?.();
+    reminders?.stop();
     deadline.abort();
     clearInterval(monitor);
     view.close();
@@ -130,7 +142,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
   }
 
   function notifyReady() {
-    notify({ type: 'ready', busy: tasks.size > 0, scope, active: view.selected, images: imageSupport,
+    notify({ type: 'ready', push:pushOffer, busy: tasks.size > 0, scope, active: view.selected, images: imageSupport,
       perThread, live, progress:progressEnabled, tasks: perThread ? Array.from(tasks.values(), taskState) : undefined });
   }
 
@@ -159,6 +171,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
       const timer = setTimeout(() => end(), 180000);
       function end(choice) {
         if (!approvals.delete(id)) return;
+        reminders?.seen(id);
         clearTimeout(timer);
         signal.removeEventListener('abort', cancel);
         notify({ type: 'approval_end', id, threadId: task.threadId, submitted: Boolean(choice) });
@@ -168,6 +181,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
         if (task.threadId === view.selected) showNextApproval();
       }
       approvals.set(id, { packet, end });
+      reminders?.remind(id, 'approval', () => approvals.has(id) && Date.now() < packet.expiresAt);
       signal.addEventListener('abort', cancel, { once: true });
       report(task);
       if (task.threadId === view.selected && firstApproval(task.threadId)?.packet === packet) showNextApproval();
@@ -322,6 +336,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
       tasks.delete(threadId);
       for (const entry of approvals.values()) if (entry.packet.messageId === id) entry.end();
     }
+    if (!result.error) reminders?.remind(id, 'completed');
     if (!perThread && threadId !== view.selected) {
       // An older phone can only have one foreground request. Never relay another thread's text.
       if (!tasks.size) notifyReady();
@@ -365,6 +380,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
       client = challenge = null;
       stopWatch?.();
       stopWatch = null;
+      pushOffer = null;
       imageSupport = perThread = live = progressEnabled = false;
       lastSequence = 0;
       seen.clear();
@@ -414,6 +430,11 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
           progressEnabled = live && packet.progress === true;
           try { await account(); }
           catch { stopWatch?.(); notify({ type: 'locked' }); return; }
+          if (packet.push === true && reminders) {
+            try { pushOffer = await reminders.offer(); }
+            catch { pushOffer = {error:true}; }
+          }
+          if (packet.challenge !== challenge || !online) return;
           notifyReady();
           showNextApproval();
           return;
@@ -422,8 +443,23 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
         if (!Number.isSafeInteger(packet.seq) || packet.seq <= lastSequence) return;
         lastSequence = packet.seq;
         if (packet.type === 'disconnect') return revoke();
+        if (packet.type === 'push_seen' && pushOffer?.enabled && validId(packet.id)) {
+          reminders?.seen(packet.id);
+          return;
+        }
         try { await account(); }
         catch { stopWatch?.(); notify({ type: 'locked' }); return; }
+        if (packet.type === 'push_set' && validId(packet.id)) {
+          let ok = false;
+          if (pushOffer?.key && reminders) {
+            try { ok = await reminders.set(packet.subscription, packet.key); }
+            catch { /* Return only a generic result, never copy a subscription into an error. */ }
+          }
+          if (packet.challenge !== challenge || !online) return;
+          if (ok) pushOffer.enabled = packet.subscription !== null;
+          notify({type:'push_result',id:packet.id,ok});
+          return;
+        }
         if (['catalog','select','older','create'].includes(packet.type)) return navigate(packet);
         if (packet.type === 'image_get') return readImage(packet);
         if (packet.type === 'decision' && ['accept', 'decline'].includes(packet.choice)) {

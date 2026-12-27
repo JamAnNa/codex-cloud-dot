@@ -2,6 +2,7 @@
 
 from argparse import ArgumentParser
 import json
+from hashlib import sha256
 from pathlib import Path
 from shutil import copyfile
 
@@ -12,6 +13,8 @@ def build(destination, cache, packages=None, signing_key=None):
     root = Path(__file__).resolve().parents[1]
     assets = [
         "index.html", "style.css", "devices.svg", "app.mjs", "ui.mjs", "phone.mjs",
+        "manifest.webmanifest", "pwa.mjs", "icons/icon.svg", "icons/icon-192.png",
+        "icons/icon-512.png", "icons/maskable-512.png", "icons/apple-touch-icon.png",
         "installer.mjs", "scanner.mjs", "rich.mjs", "rich.css", "vendor/jsQR.js", "vendor/jsqr.LICENSE.txt",
     ]
     files = {name: root / "web" / name for name in assets}
@@ -41,7 +44,18 @@ def build(destination, cache, packages=None, signing_key=None):
             path.write_bytes(html.replace("data-packages=''", f"data-packages='{payload}'").encode())
         else:
             copyfile(source, path)
-    print(f"Packaged {len(files)} files")
+    # Include only public UI assets. Build the index hash after installer metadata
+    # is embedded so a deployment cannot mix files from two different releases.
+    entries = {"/" + name: sha256((destination / name).read_bytes()).hexdigest() for name in sorted(files)}
+    manifest = json.dumps(entries, separators=(",", ":"))
+    revision = sha256(manifest.encode("ascii")).hexdigest()[:32]
+    worker = (root / "web/sw.js").read_text(encoding="utf8")
+    if worker.count("const ASSETS = null;") != 1 or worker.count("const REVISION = 'dev';") != 1:
+        raise ValueError("Service worker asset slots missing")
+    worker = worker.replace("const ASSETS = null;", f"const ASSETS = {manifest};")
+    worker = worker.replace("const REVISION = 'dev';", f"const REVISION = '{revision}';")
+    (destination / "sw.js").write_bytes(worker.encode("utf8"))
+    print(f"Packaged {len(files) + 1} files")
 
 
 if __name__ == "__main__":

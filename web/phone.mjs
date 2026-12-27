@@ -20,7 +20,42 @@ const failures = {
   turn_failed:'本轮未完成，请在电脑端查看原因。'
 };
 const uncertain = '未能确认结果，请先查看电脑端，避免重复发送。';
-export function createPhone({ origin, ui, store, socket }) {
+export function createPhone({ origin, ui, store, socket, onPush, onUnpair, foreground, online = () => true }) {
+  let pushRequest, pushOffered = false, pushEnabled = false;
+  function finishPush(ok) {
+    if (!pushRequest) return;
+    const request = pushRequest;
+    pushRequest = null;
+    clearTimeout(request.timer);
+    if (ok) { pushEnabled = request.enabled; request.resolve(); }
+    else request.reject(Error('subscription_update_failed'));
+  }
+
+  function setPush(subscription, key) {
+    if (!connected || !isDevice() || !pushOffered || pushRequest) return Promise.reject(Error('unavailable'));
+    const id = crypto.randomUUID();
+    return new Promise((resolve,reject) => {
+      const timer = setTimeout(() => finishPush(false), 15000);
+      pushRequest = {id, timer, resolve, reject, enabled:subscription !== null};
+      send({type:'push_set', id, subscription, key}).catch(() => {
+        if (pushRequest?.id === id) finishPush(false);
+      });
+    });
+  }
+
+  // A foreground receipt suppresses a redundant system notification. It is
+  // deliberately separate from the action that accepts or declines approval.
+  function seen(id) {
+    if (pushEnabled && pushOffered && foreground?.()) send({type:'push_seen',id}).catch(() => {});
+  }
+
+  function openNotification() {
+    if (!isDevice()) return;
+    if (!connected) { if (phase !== 'connecting') attach(); return; }
+    const waiting = [...tasks.values()].find(job => job.reviewing);
+    if (waiting && !switching) request('select',{threadId:waiting.threadId});
+  }
+
   let channel, client, challenge, pairing, saved, phase = 'unpaired', code;
   let generation = 0, timer, connected = false;
   let perThread = false, legacyBusy = false;
@@ -258,6 +293,9 @@ export function createPhone({ origin, ui, store, socket }) {
   }
 
   function lost() {
+    pushOffered = false;
+    finishPush(false);
+    onPush?.(null);
     imageSupport = realtime = false;
     subscription = null;
     clearLive();
@@ -275,6 +313,7 @@ export function createPhone({ origin, ui, store, socket }) {
   }
 
   function reset(detail = '') {
+    if (saved) onUnpair?.();
     generation++;
     lost();
     tasks.clear();
@@ -308,11 +347,16 @@ export function createPhone({ origin, ui, store, socket }) {
       if (ttl <= 0) return expired();
       timer = setTimeout(expired, ttl);
     }
+    if (!online()) {
+      channel = null;
+      render(pairing ? 'pairing' : 'offline', '请连接网络，恢复后将自动连接电脑。');
+      return;
+    }
     channel = connect({ url: new URL('/ws', origin).href.replace(/^https:/, 'wss:'),
       role: 'phone', socket, identity: (saved || pairing).identity,
       onError(reason) {
         lost();
-        const note = reason === 'occupied' ? '已有其他标签页连接，请关闭另一页。' : '网络断开，正在重新连接…';
+        const note = reason === 'occupied' ? '另一标签页或 Cloud DOT 应用已连接，请关闭另一处连接。' : '网络断开，正在重新连接…';
         render(pairing ? 'pairing' : 'offline', note);
       },
       onPeer(present) {
@@ -328,7 +372,7 @@ export function createPhone({ origin, ui, store, socket }) {
           client = crypto.randomUUID();
           challenge = data.challenge;
           if (pairing) await send({ type: 'pair', scope, secret: pairing.next });
-          else await send({ type: 'hello', scope: saved?.scope, images: isDevice(), perThread: isDevice(), live: isDevice() && typeof ui.live === 'function', progress: isDevice() && typeof ui.live === 'function' });
+          else await send({ type: 'hello', scope: saved?.scope, images: isDevice(), perThread: isDevice(), live: isDevice() && typeof ui.live === 'function', progress: isDevice() && typeof ui.live === 'function', push: isDevice() && !!onPush });
           return;
         }
         if (!client || data.client !== client || data.challenge !== challenge) return;
@@ -354,6 +398,9 @@ export function createPhone({ origin, ui, store, socket }) {
           cancelImages();
           imageSupport = false;
           lockNotice = true;
+          pushOffered = false;
+          finishPush(false);
+          onPush?.(null);
           subscription = null;
           clearLive();
           clearApproval();
@@ -373,6 +420,9 @@ export function createPhone({ origin, ui, store, socket }) {
           const old = currentTask();
           perThread = isDevice() && data.perThread === true && Array.isArray(data.tasks);
           realtime = perThread && data.live === true;
+          pushOffered = isDevice() && typeof data.push?.key === 'string';
+          pushEnabled = pushOffered && data.push.enabled === true;
+          if (onPush && isDevice()) onPush(data.push || {});
           tasks.clear();
           if (perThread) {
             for (const task of data.tasks) {
@@ -385,12 +435,21 @@ export function createPhone({ origin, ui, store, socket }) {
           render('online', legacyBusy ? '电脑正在处理上一条消息，请稍候。' : '');
           if (isDevice()) {
             list(catalog.query);
-            const threadId = pref || saved.lastThread || data.active;
+            const threadId = pref || [...tasks.values()].find(job => job.reviewing)?.threadId || saved.lastThread || data.active;
             if (threadId && (perThread || (!legacyBusy && !tasks.size))) request('select', {threadId});
           }
           return;
         }
         if (!connected) return;
+        if (data.type === 'push_result') {
+          if (data.id && data.id === pushRequest?.id) finishPush(data.ok === true);
+          return;
+        }
+        if (data.type === 'push_expired' && pushOffered) {
+          pushEnabled = false;
+          onPush?.({key:data.key, enabled:false, expired:true});
+          return;
+        }
         if (['live','desktop_input','desktop_end'].includes(data.type)) return receiveLive(data);
         if ((data.type === 'image_result' || data.type === 'failed') && finishImage(data)) return;
         if (data.type === 'result') return receivePage(data);
@@ -404,6 +463,7 @@ export function createPhone({ origin, ui, store, socket }) {
           clearApproval();
           approval = { ...data.details, id: data.id, threadId: data.threadId, expiresAt: data.expiresAt };
           ui.showApproval(approval);
+          seen(data.id);
           approvalTimer = setTimeout(() => {
             clearApproval();
             ui.toast('手机审批已过期，请在电脑上核对。');
@@ -485,7 +545,10 @@ export function createPhone({ origin, ui, store, socket }) {
         } else notices.set(key, note);
       } else if (current) {
         ui.updateMessage(data.id, follow ? '已追加到当前任务' : '已送达');
-        if (!follow) ui.addMessage({ side: 'computer', text: data.text, images: data.images, actions: data.actions, progress: data.progress });
+        if (!follow) {
+          ui.addMessage({ side: 'computer', text: data.text, images: data.images, actions: data.actions, progress: data.progress });
+          seen(data.id);
+        }
       }
       if (current && !follow) clearLive();
       if (isDevice() && data.type === 'reply' && !listing) list(catalog.query);
@@ -527,7 +590,7 @@ export function createPhone({ origin, ui, store, socket }) {
       if (saved) attach();
       else render('unpaired');
     },
-    pair, submit, loadImage, retry: attach,
+    pair, submit, loadImage, setPush, openNotification, retry: attach,
     search: query => list(query),
     more: () => list(catalog.query, true),
     select: threadId => request('select', {threadId}),

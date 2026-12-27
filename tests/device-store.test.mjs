@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -119,4 +119,115 @@ test('a redirected store directory is never used', async t => {
   await assert.rejects(store.load(), unavailable);
   await assert.rejects(store.save(record()), unavailable);
   assert.deepEqual(await readdir(outside), []);
+});
+
+const publicPoint = () => Buffer.concat([Buffer.of(4), randomBytes(64)]).toString('base64url');
+const push = () => ({
+  keys: { publicKey: publicPoint(), privateKey: randomBytes(32).toString('base64url') },
+  subscription: {
+    endpoint: 'https://push.example.invalid/' + randomUUID(),
+    keys: { auth: randomBytes(16).toString('base64url'), p256dh: publicPoint() }
+  }
+});
+
+async function pushFile(root) {
+  const files = (await readdir(root)).filter(name => name.startsWith('push-'));
+  assert.equal(files.length, 1);
+  return join(root, files[0]);
+}
+
+test('push is opt-in, private, replaceable and independent of the original binding', async t => {
+  const { home, root, active, store } = await fixture(t);
+  const item = record(), id = item.bindingId, state = push();
+  assert.equal(await store.readPush(id), null);
+  assert.equal(await store.writePush(id, state), false);
+  await store.save(item);
+  const original = await readFile(join(active, id));
+  assert.equal(await store.readPush(id), null);
+  const subscription = { ...state.subscription, keys: { ...state.subscription.keys, other: 'ignore' }, other: 'ignore' };
+  assert.equal(await store.writePush(id, { ...state, subscription, identity: 'ignore' }), true);
+  const other = deviceStore(home);
+  assert.ok(isDeepStrictEqual(await other.readPush(id), state));
+  assert.deepEqual(await readdir(active), [id]);
+  assert.ok(original.equals(await readFile(join(active, id))));
+  const file = await pushFile(root);
+  const bytes = await readFile(file);
+  if (windows) {
+    for (const field of [id, ...Object.values(state.keys), state.subscription.endpoint, ...Object.values(subscription.keys)]) {
+      assert.equal(bytes.includes(field), false);
+    }
+  } else {
+    assert.equal((await stat(root)).mode & 0o777, 0o700);
+    assert.equal((await stat(file)).mode & 0o777, 0o600);
+    assert.equal(bytes.includes('ignore'), false);
+  }
+  const replacement = push();
+  assert.equal(await other.writePush(id, replacement), true);
+  assert.ok(isDeepStrictEqual(await store.readPush(id), replacement));
+  await writeFile(file + '.' + randomUUID(), randomBytes(32), { mode: 0o600 });
+  assert.equal(await store.clearPush(id), true);
+  assert.equal(await other.clearPush(id), false);
+  assert.equal(await other.readPush(id), null);
+  assert.deepEqual(await readdir(root), ['device']);
+  assert.ok(isDeepStrictEqual(await other.load(), item));
+});
+
+test('revocation removes push even with a concurrent writer and isolates later pairings', async t => {
+  const { home, root, store } = await fixture(t);
+  const first = record(), second = record(), id = first.bindingId;
+  await store.save(first);
+  const other = deviceStore(home);
+  await other.load();
+  await store.writePush(id, push());
+  const [, removed] = await Promise.all([store.writePush(id, push()), other.remove(id)]);
+  assert.equal(removed, true);
+  assert.deepEqual(await readdir(root), ['device']);
+  await other.save(second);
+  assert.equal(await other.readPush(second.bindingId), null);
+  const state = push();
+  await other.writePush(second.bindingId, state);
+  for (const stale of [id, '../device', null]) {
+    assert.equal(await store.readPush(stale), null);
+    assert.equal(await store.writePush(stale, push()), false);
+    assert.equal(await store.clearPush(stale), false);
+  }
+  assert.ok(isDeepStrictEqual(await store.readPush(second.bindingId), state));
+  assert.equal(await store.remove(second.bindingId), true);
+  assert.deepEqual(await readdir(root), ['device']);
+});
+
+test('re-pairing clears a push record left behind by a connector unaware of push', async t => {
+  const { root, active, store } = await fixture(t);
+  const first = record(), second = record();
+  await store.save(first);
+  await store.writePush(first.bindingId, push());
+  await writeFile(await pushFile(root) + '.' + randomUUID(), randomBytes(32), { mode: 0o600 });
+  await unlink(join(active, first.bindingId));
+  await store.save(second);
+  assert.deepEqual(await readdir(root), ['device']);
+  assert.equal(await store.readPush(second.bindingId), null);
+});
+
+test('invalid subscriptions and corrupt side files never expose data or prevent unpairing', async t => {
+  const { root, store } = await fixture(t);
+  const item = record(), id = item.bindingId, state = push();
+  await store.save(item);
+  await store.writePush(id, state);
+  for (const invalid of [
+    null, { ...state, keys: { ...state.keys, privateKey: 'bad-key' } },
+    { ...state, subscription: { ...state.subscription, endpoint: 'http://push.example.invalid/' } },
+    { ...state, subscription: { ...state.subscription, keys: { ...state.subscription.keys, auth: '' } } }
+  ]) await assert.rejects(store.writePush(id, invalid), unavailable);
+  assert.ok(isDeepStrictEqual(await store.readPush(id), state));
+  const file = await pushFile(root);
+  if (!windows) {
+    await chmod(file, 0o644);
+    await assert.rejects(store.readPush(id), unavailable);
+    await chmod(file, 0o600);
+  }
+  await writeFile(file, randomBytes(100));
+  await assert.rejects(store.readPush(id), unavailable);
+  assert.ok(isDeepStrictEqual(await store.load(), item));
+  assert.equal(await store.remove(id), true);
+  assert.deepEqual(await readdir(root), ['device']);
 });

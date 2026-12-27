@@ -719,3 +719,57 @@ dialog::backdrop { background: #0006; }
   @keyframes appear { from { opacity: 0; transform: translateY(12px); } }
   @keyframes slide-in { from { transform: translateX(-28px); opacity: .7; } }
 }
+
+/* Installed web app */
+#pwa-offline {
+  align-self: center;
+  max-width: 100%;
+  margin-block: 3px 6px;
+  padding: 8px 14px;
+  color: var(--attention);
+  background: var(--attention-bg);
+  font-size: .85rem;
+  border-radius: 14px;
+}
+#pwa-install { margin: -16px auto 14px; }
+.app-install { color: var(--link); }
+#pwa-help img { display: block; border-radius: 15px; }
+#pwa-help p:last-child { margin-bottom: 0; font-size: .85rem; }
+#pwa-guide { font-size: 1rem; color: var(--ink); margin-bottom: 14px; }
+.app-options {
+  flex: none;
+  border-top: 1px solid var(--line);
+  padding: 4px var(--gutter) 0;
+}
+#push-toggle {
+  width: 100%;
+  justify-content: start;
+  border-radius: 12px;
+  font-size: .91rem;
+  padding-inline: 0;
+}
+.push-switch {
+  margin-left: auto;
+  width: 38px;
+  padding: 3px;
+  border-radius: 20px;
+  background: var(--muted);
+}
+.push-switch::before {
+  content: "";
+  display: block;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: var(--paper);
+}
+#push-toggle[aria-checked="true"] .push-switch { background: var(--link); }
+#push-toggle[aria-checked="true"] .push-switch::before { transform: translateX(15px); }
+#drawer #push-info { font-size: .8rem; line-height: 1.5; margin: 0 0 4px; }
+#push-toggle[aria-disabled="true"]:is(:hover, :focus-visible) + #push-info { color: var(--ink); }
+@media (prefers-reduced-motion: no-preference) {
+  .push-switch::before { transition: transform .15s ease; }
+}
+@media (display-mode: standalone) {
+  .app-install { display: none; }
+}
