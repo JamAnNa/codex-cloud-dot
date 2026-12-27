@@ -12,6 +12,14 @@ import { mount } from '../web/ui.mjs';
 
 const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
 const payload = 'cloud-dot:pair:v1:' + 'A'.repeat(43);
+const packages = {
+  version: '1.12.15',
+  hashes: {
+    'win-x64': 'a'.repeat(64), 'win-arm64': 'b'.repeat(64),
+    'darwin-x64': 'c'.repeat(64), 'darwin-arm64': 'd'.repeat(64),
+    'linux-x64': 'e'.repeat(64), 'linux-arm64': 'f'.repeat(64)
+  }
+};
 
 function mockGlobal(t, key, value) {
   const original = Object.getOwnPropertyDescriptor(globalThis, key);
@@ -33,6 +41,7 @@ function fixture(t, codes, device = {}) {
     });
   }
   const el = id => nodes.get(id);
+  el('desktop-install').dataset = { packages: JSON.stringify(packages) };
   const context = {
     drawImage(source, x, y, w, h) { this.source = source; this.crop = [x, y, w, h]; },
     getImageData() { return this.source; }
@@ -44,6 +53,7 @@ function fixture(t, codes, device = {}) {
   });
   mockGlobal(t, 'document', doc);
   mockGlobal(t, 'window', new EventTarget());
+  mockGlobal(t, 'location', new URL('https://example.org/?ignore=private-info#old'));
   mockGlobal(t, 'jsQR', jsQR);
   mockGlobal(t, 'createImageBitmap', async file => {
     if (!file.width) throw Error('unsupported image');
@@ -84,24 +94,50 @@ function photo() {
   return { width, height, data, close() { this.closed = true; } };
 }
 
-const unixInstall = 'codex plugin marketplace add JamAnNa/codex-cloud-dot --ref main && codex plugin add cloud-dot@jamanna-cloud-dot';
-const windowsInstall = `cmd.exe /d /c "${unixInstall}"`;
+function checkInstallCommand(line, shell) {
+  const windows = shell !== 'unix';
+  assert.doesNotMatch(line, /[\r\n\u2028\u2029]/);
+  assert.match(line, /https:\/\/example\.org\/install\/cloud-dot-1\.12\.15-/);
+  assert.doesNotMatch(line, /https?:\/\/(?!example\.org\/install\/)|https?:\/\/[^\s'"]*[?#]/i);
+  assert.doesNotMatch(line, /ignore=|private-info|#old/);
+  assert.doesNotMatch(line, /github|\b(?:git|node|npm|npx)\b/i);
+  assert.doesNotMatch(line, /\|\s*(?:\/bin\/)?(?:sh|bash|zsh|pwsh|powershell|iex|invoke-expression)\b/i);
+  assert.match(line, /\bcodex plugin marketplace add\b/);
+  assert.match(line, /\bcodex plugin add cloud-dot@jamanna-cloud-dot\b/);
+  for (const [target, sha] of Object.entries(packages.hashes)) {
+    if (target.startsWith('win-') !== windows) continue;
+    const digest = line.split(target)[1]?.match(/[a-f0-9]{64}/i)?.[0];
+    assert.equal(digest, sha, 'SHA-256 for ' + target);
+  }
+  if (!windows) {
+    assert.match(line, /\buname -s\b/);
+    assert.match(line, /\buname -m\b/);
+    assert.match(line, /Darwin/i);
+    assert.match(line, /Linux/i);
+    assert.match(line, /\bshasum -a 256\b/);
+    assert.match(line, /\bsha256sum\b/);
+  } else {
+    assert.match(line, /\bSHA256\b.*\bComputeHash\b/i);
+    if (shell === 'cmd') assert.match(line, /^powershell\.exe -NoProfile\b/i);
+    else assert.doesNotMatch(line, /^(?:cmd|powershell)\.exe\b/i);
+  }
+}
 
 test('desktop install starts hidden and targets the published plugin without a deep link', () => {
   const read = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
   const market = read('../.agents/plugins/marketplace.json');
   const plugin = read('../plugins/cloud-dot/plugin.json');
   assert.ok(market.plugins.some(p => p.name === plugin.name));
-  assert.ok(unixInstall.endsWith(`codex plugin add ${plugin.name}@${market.name}`));
+  assert.equal(`${plugin.name}@${market.name}`, 'cloud-dot@jamanna-cloud-dot');
   assert.match(html, /<button\b(?=[^>]*\sid="desktop-install")[^>]*\shidden\b/);
   assert.match(html, /<dialog\b[^>]*\sid="install-dialog"/);
   assert.doesNotMatch(html, /codex:\/\/plugins\/install\//);
 });
 
-for (const [name, device, expected] of [
-  ['Windows', { platform: 'Win32', maxTouchPoints: 10 }, windowsInstall],
-  ['macOS', { platform: 'MacIntel' }, unixInstall],
-  ['Linux', { userAgentData: { platform: 'Linux', mobile: false } }, unixInstall]
+for (const [name, device, shell] of [
+  ['Windows', { platform: 'Win32', maxTouchPoints: 10 }, 'powershell'],
+  ['macOS', { platform: 'MacIntel' }, 'unix'],
+  ['Linux', { userAgentData: { platform: 'Linux', mobile: false } }, 'unix']
 ]) {
   test(name + ' opens a single install command and copies only on request', async t => {
     const writes = [];
@@ -111,10 +147,11 @@ for (const [name, device, expected] of [
     assert.equal(el('install-dialog').open, false);
     el('desktop-install').onclick();
     assert.equal(el('install-dialog').open, true);
-    assert.equal(el('install-command').textContent, expected);
+    const line = el('install-command').textContent;
+    checkInstallCommand(line, shell);
     assert.deepEqual(writes, []);
     await el('copy-install').onclick();
-    assert.deepEqual(writes, [expected]);
+    assert.deepEqual(writes, [line]);
     assert.match(el('install-status').textContent, /已复制|复制成功/);
     el('close-install').onclick();
     assert.equal(el('install-dialog').open, false);
@@ -127,23 +164,31 @@ test('switching the install platform updates both displayed and copied commands'
   const { el } = fixture(t, [], { platform: 'Win32', clipboard });
   el('desktop-install').onclick();
   el('install-unix').onclick();
-  assert.equal(el('install-command').textContent, unixInstall);
+  const unix = el('install-command').textContent;
+  checkInstallCommand(unix, 'unix');
   const pendingCopy = el('copy-install').onclick();
   el('install-windows').onclick();
   await pendingCopy;
-  assert.equal(el('install-command').textContent, windowsInstall);
+  const powershell = el('install-command').textContent;
+  checkInstallCommand(powershell, 'powershell');
   assert.doesNotMatch(el('install-status').textContent, /已复制|复制成功/);
   await el('copy-install').onclick();
-  assert.deepEqual(writes, [unixInstall, windowsInstall]);
+  el('install-cmd').onclick();
+  const cmd = el('install-command').textContent;
+  checkInstallCommand(cmd, 'cmd');
+  await el('copy-install').onclick();
+  assert.deepEqual(writes, [unix, powershell, cmd]);
 });
 
 test('denied clipboard permission keeps the command visible with manual copy instructions', async t => {
   const clipboard = { async writeText() { throw new DOMException('blocked', 'NotAllowedError'); } };
   const { el } = fixture(t, [], { platform: 'MacIntel', clipboard });
   el('desktop-install').onclick();
+  const line = el('install-command').textContent;
+  checkInstallCommand(line, 'unix');
   await el('copy-install').onclick();
   assert.equal(el('install-dialog').open, true);
-  assert.equal(el('install-command').textContent, unixInstall);
+  assert.equal(el('install-command').textContent, line);
   assert.match(el('install-status').textContent, /剪贴板.*(?:手动|选中).*复制/);
 });
 

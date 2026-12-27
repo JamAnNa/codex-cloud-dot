@@ -11,7 +11,9 @@ export DOT_ORIGIN='https://dot.example.com'
 python scripts/build_web.py dist/cloud-dot
 ```
 
-打包脚本会带上插件共用的 `link.mjs`，目标目录须尚不存在。更新时用新目录打包。只将生成的 `dist/cloud-dot/` 内的文件和子目录放入站点根目录，保留 `vendor/`。仓库、镜像归档、证书和私钥均放在站点目录之外。
+打包脚本会从 Node.js 官方站点获取各平台的运行时，按脚本内固定的 SHA-256 校验。首次打包需要联网，下载缓存位于 `build/node/`，可用 `--runtime-cache` 指定缓存目录。构建环境需要 Python 3.10 或更新版本，支持 gzip 和 xz。
+
+目标目录须尚不存在。更新时用新目录打包。将生成的 `dist/cloud-dot/` 内容一起放入站点根目录，保留 `vendor/` 和 `install/`。请允许浏览器加载 `/installer.mjs`，并允许终端下载 `/install/` 下的版本化 `.tar.gz` 安装包。不要混用不同构建的页面和安装包。仓库、镜像归档、证书和私钥均放在站点目录之外。
 
 选择与部署主机架构一致的构建环境。两种引擎共用 [Containerfile](../Containerfile)，运行镜像只含非特权 Go 程序和许可文件。
 

@@ -14,12 +14,11 @@
 
 ## 安装
 
-电脑需能运行 `codex` 和 `node` 命令（Node.js 18 或更新版本）。连接器随插件提供，无需安装单独的 Cloud DOT 应用或第三方 npm 包。
+在电脑浏览器打开你使用的 Cloud DOT 站点，点「安装 Cloud DOT 插件」。选择 PowerShell、CMD 或 macOS / Linux，把复制的单行命令粘贴到对应终端并回车。
 
-```sh
-codex plugin marketplace add JamAnNa/codex-cloud-dot --ref main
-codex plugin add cloud-dot@jamanna-cloud-dot
-```
+电脑需要能运行支持插件的 Codex CLI。命令会下载当前系统的安装包，校验 SHA-256，再通过 Codex 的本地插件市场完成安装。安装包自带独立运行时，无需另装 Git、Node.js 或 npm。支持 Windows、macOS 和 Linux（glibc）的 x64 和 ARM64。
+
+请保留用户主目录中的 `.cloud-dot-market` 文件夹，Codex 从这里读取本地插件市场。若已从 GitHub 添加同名市场，可继续使用原安装。要切换到本地安装包，请先在 Codex 中移除原来的 `jamanna-cloud-dot` 市场，再执行安装命令。
 
 ## 配置中转服务器
 

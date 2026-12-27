@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-  <meta name="application-version" content="1.12.14">
+  <meta name="application-version" content="1.12.15">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#171717" media="(prefers-color-scheme: dark)">
@@ -58,7 +58,7 @@
     <section id="start" aria-labelledby="start-title">
       <h1 id="start-title">连接电脑上的 Codex</h1>
       <p class="intro">在电脑的 Codex 插件中打开 Cloud DOT，点击「配对」。扫码后，在电脑上核对六位码并确认。</p>
-      <button id="desktop-install" class="primary full" type="button" aria-haspopup="dialog" aria-controls="install-dialog" hidden>
+      <button id="desktop-install" data-packages='' class="primary full" type="button" aria-haspopup="dialog" aria-controls="install-dialog" hidden>
         <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M12 3v12m-5-5 5 5 5-5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>
         </svg>
@@ -90,15 +90,7 @@
           如何在电脑上开启配对？
         </summary>
         <ol>
-          <li>在电脑的 Codex 中安装并启用 Cloud DOT 插件。自定义中转站点需要 1.12.11 或更新版本。配对期间请保持电脑在线。
-            <details class="install">
-              <summary>查看安装命令</summary>
-              <p>在电脑终端依次运行以下两行命令。</p>
-              <pre><code id="commands">codex plugin marketplace add JamAnNa/codex-cloud-dot --ref main
-codex plugin add cloud-dot@jamanna-cloud-dot</code></pre>
-              <button id="copy-commands" class="outline" type="button">复制两条安装命令</button>
-            </details>
-          </li>
+          <li>在电脑浏览器打开本站，点击「安装 Cloud DOT 插件」。复制安装命令并在电脑终端运行。</li>
           <li>打开 Codex 的「插件」，进入 Cloud DOT。在「中转服务器」填入本页的站点地址，保存后点「配对」。</li>
           <li>在手机上用本页扫描电脑上的二维码。若已过期，请在电脑上重新生成后再扫。</li>
           <li>核对两端的六位码和电脑上的授权范围，确认一致后在电脑上批准。配对后，这台手机可访问该用户的全部项目和对话，直到主动解除配对。</li>
@@ -183,7 +175,8 @@ codex plugin add cloud-dot@jamanna-cloud-dot</code></pre>
       </button>
     </div>
     <div class="install-platform" role="group" aria-label="终端系统">
-      <button type="button" id="install-windows" aria-pressed="false">Windows</button>
+      <button type="button" id="install-windows" aria-pressed="false">PowerShell</button>
+      <button type="button" id="install-cmd" aria-pressed="false">CMD</button>
       <button type="button" id="install-unix" aria-pressed="false">macOS / Linux</button>
     </div>
     <p id="install-instructions"></p>
@@ -196,8 +189,13 @@ codex plugin add cloud-dot@jamanna-cloud-dot</code></pre>
       复制安装命令
     </button>
     <p id="install-status" role="status"></p>
-    <p class="install-next">需要支持插件的 Codex CLI、Git 和 Node.js 18 或更高版本。如果终端提示找不到命令，请先安装对应工具，重新打开终端后再试。</p>
+    <p class="install-next">电脑需能运行支持插件的 Codex CLI。安装包约 31–45 MB，自带运行时，无需另装 Git 或 Node.js。</p>
     <p>安装后，在 Codex 的「插件」中打开 Cloud DOT，将「中转服务器」设为本页的站点地址，保存后点「配对」。</p>
+    <details>
+      <summary>提示已有同名插件市场怎么办？</summary>
+      <p>原来的 GitHub 来源会保留。若要切换到本地安装包，请先移除原市场，再重新运行安装命令。移除前请确认该市场没有其他需要保留的插件。</p>
+      <pre><code>codex plugin marketplace remove jamanna-cloud-dot</code></pre>
+    </details>
   </dialog>
 
   <dialog id="image-preview" aria-label="图片预览">

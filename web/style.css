@@ -168,7 +168,6 @@ button:active:not([aria-disabled="true"]) { opacity: .72; }
   color: var(--danger);
 }
 #desktop-install { margin-bottom: 10px; }
-#desktop-install:not([hidden]) ~ details .install { display: none; }
 #desktop-install:not([hidden]) ~ #scan { color: var(--ink); background: transparent; border-color: var(--edge); }
 #desktop-install:not([hidden]) ~ #scan:hover { background: var(--hover); }
 #album { margin-top: 10px; }
@@ -188,17 +187,6 @@ summary::after {
 details[open] > summary::after { transform: rotate(225deg); margin-top: 4px; }
 details ol { color: var(--muted); padding: 0 0 18px 1.45rem; }
 details li + li { margin-top: 10px; }
-.install { border: 0; }
-.install summary { min-height: 44px; color: var(--link); width: fit-content; }
-.install pre {
-  font-size: .84rem;
-  padding: 12px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--ink);
-  background: var(--soft);
-  border-radius: 12px;
-}
 #code {
   display: inline-block;
   padding: 10px 12px 10px 20px;
@@ -398,6 +386,7 @@ dialog::backdrop { background: #0006; }
 .install-heading { display: flex; align-items: center; justify-content: space-between; margin: -8px -10px 14px 0; }
 .install-platform {
   display: inline-flex;
+  flex-wrap: wrap;
   padding: 3px;
   gap: 2px;
   border-radius: 999px;
@@ -412,6 +401,8 @@ dialog::backdrop { background: #0006; }
 #install-dialog p { font-size: .88rem; margin: 14px 0 10px; }
 #install-dialog pre {
   margin: 0 0 16px;
+  max-height: min(26vh, 13rem);
+  overflow: auto;
   padding: 15px;
   border: 1px solid var(--line);
   background: var(--soft);

@@ -1,3 +1,4 @@
+import { installCommand } from './installer.mjs'
 import { isInlineBitmap, renderRichText } from './rich.mjs'
 
 const phases = {
@@ -20,28 +21,29 @@ function setupInstaller(el) {
   const dialog = el('install-dialog')
   const command = el('install-command')
   const status = el('install-status')
-  // Keep the clipboard payload independent of page URLs, user input and pairing data.
-  const install = 'codex plugin marketplace add JamAnNa/codex-cloud-dot --ref main && codex plugin add cloud-dot@jamanna-cloud-dot'
+  const assets = el('desktop-install').dataset?.packages
+  if (!assets) return
+  const packages = JSON.parse(assets)
+  const platforms = { windows: 'PowerShell', cmd: 'CMD', unix: '终端' }
   let line
-  function choose(windows) {
-    // cmd handles && even when the invoking terminal is Windows PowerShell 5.1.
-    line = windows ? 'cmd.exe /d /c "' + install + '"' : install
+  function choose(selected) {
+    line = installCommand(selected, packages, location.origin)
     command.textContent = line
-    el('install-windows').setAttribute('aria-pressed', String(windows))
-    el('install-unix').setAttribute('aria-pressed', String(!windows))
-    el('install-instructions').textContent = windows
-      ? '将命令粘贴到 PowerShell 或 CMD，按回车添加插件市场并安装。'
-      : '将命令粘贴到终端，按回车添加插件市场并安装。'
+    for (const name of Object.keys(platforms)) {
+      el('install-' + name).setAttribute('aria-pressed', String(selected === name))
+    }
+    el('install-instructions').textContent = '将命令粘贴到 ' + platforms[selected] + '，按回车下载并安装插件。'
     status.textContent = ''
   }
   el('desktop-install').hidden = false
   el('desktop-install').onclick = () => {
-    choose(platform === 'windows')
+    choose(platform)
     dialog.showModal()
   }
   el('close-install').onclick = () => dialog.close()
-  el('install-windows').onclick = () => choose(true)
-  el('install-unix').onclick = () => choose(false)
+  for (const name of Object.keys(platforms)) {
+    el('install-' + name).onclick = () => choose(name)
+  }
   el('copy-install').onclick = async () => {
     const selected = line
     try {
@@ -817,15 +819,6 @@ export function mount(handlers) {
     scanProblem('')
     return handlers.onImage(file)
   }
-  el('copy-commands').onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(el('commands').textContent)
-      toast('已复制两条安装命令。')
-    } catch {
-      toast('浏览器无法写入剪贴板，请手动选中上方两条命令并复制。')
-    }
-  }
-  el('cancel-scan').onclick = scanner.oncancel = () => handlers.onCancelScan()
   el('cancel-pairing').onclick = () => handlers.onDisconnect()
   el('unbind').onclick = () => confirm.showModal()
   el('keep').onclick = () => confirm.close()
