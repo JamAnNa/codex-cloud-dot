@@ -1,15 +1,14 @@
 .rich {
-  --rich-link: #87391e;
   min-width: 0;
   max-width: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
-  line-height: 1.68;
+  line-height: 1.65;
 }
 .rich :where(h1, h2, h3, h4, h5, h6, p, blockquote, ul, ol, pre) { margin: 0; }
 .rich > * + * { margin-block-start: .72em; }
 .rich :where(h1, h2, h3, h4, h5, h6) {
-  font: 650 1.04em/1.45 var(--serif);
+  font: 650 1.04em/1.45 var(--sans);
   text-wrap: pretty;
 }
 .rich h1 { font-size: 1.3em; }
@@ -17,14 +16,14 @@
 .rich :is(p, blockquote) { white-space: pre-wrap; }
 .rich blockquote {
   padding-inline-start: .8em;
-  border-inline-start: 3px solid var(--clay);
-  color: #554d41;
+  border-inline-start: 3px solid var(--edge);
+  color: var(--muted);
 }
 .rich :is(ol, ul) { padding-inline-start: 1.45em; }
 .rich :is(li + li, li > ul, li > ol) { margin-block-start: .28em; }
-.rich li::marker { color: var(--rich-link); }
+.rich li::marker { color: var(--muted); }
 .rich a {
-  color: var(--rich-link);
+  color: var(--link);
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: .21em;
@@ -37,16 +36,16 @@
   min-height: 44px;
   max-width: 100%;
   padding: 8px 13px;
-  background: var(--paper);
+  background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 11px;
+  border-radius: 14px;
   color: var(--ink);
   text-decoration: none;
   white-space: normal;
 }
 .rich-external span {
   display: block;
-  color: var(--rich-link);
+  color: var(--link);
   text-decoration: underline;
   text-underline-offset: .18em;
   font-size: .86em;
@@ -54,7 +53,7 @@
 .rich img { max-width: 100%; height: auto; vertical-align: middle; }
 .rich :is(.message-image, .rich-external):not(:only-child) { margin-block: .35em; }
 .rich code {
-  font: .91em/1.55 ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font: .91em/1.55 var(--mono);
   font-variant-ligatures: none;
   tab-size: 4;
   unicode-bidi: isolate;
@@ -62,24 +61,24 @@
 .rich :not(pre) > code {
   padding: .1em .32em;
   border-radius: .34em;
-  background: #54331310;
+  background: var(--hover);
   white-space: pre-wrap;
 }
 .rich-code, .rich-table {
   min-width: 0;
   max-width: 100%;
-  background: var(--paper);
+  background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 11px;
+  border-radius: 14px;
 }
+.rich-code { background: var(--soft); border-color: transparent; }
 .rich-code-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: .5rem;
   padding-inline-start: 12px;
-  border-bottom: 1px solid var(--line);
-  font-size: .83rem;
+  font-size: .82rem;
   color: var(--muted);
 }
 .rich-code-header span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -87,7 +86,7 @@
   min-height: 44px;
   padding: 5px 12px;
   background: transparent;
-  color: var(--rich-link);
+  color: var(--ink);
 }
 .rich-code pre, .rich-table {
   overflow-x: auto;
@@ -95,7 +94,7 @@
   scrollbar-width: thin;
 }
 .rich-code pre {
-  padding: 12px;
+  padding: 4px 14px 14px;
   white-space: pre;
   overflow-wrap: normal;
   direction: ltr;
@@ -111,11 +110,11 @@
   padding: .48em .72em;
   vertical-align: top;
 }
-.rich-table th { background: #5433130b; }
+.rich-table th { background: var(--hover); }
 .rich-table td { border-top: 1px solid var(--line); }
 .rich-table .center { text-align: center; }
 .rich-table .right { text-align: right; }
 @media (hover: hover) {
   .rich a:hover { text-decoration-thickness: 2px; }
-  .rich-code-header button:hover { background: #5433130b; }
+  .rich-code-header button:hover { background: var(--hover); }
 }
