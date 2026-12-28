@@ -98,9 +98,12 @@ function checkInstallCommand(line, shell) {
   const windows = shell !== 'unix';
   assert.doesNotMatch(line, /[\r\n\u2028\u2029]/);
   assert.match(line, /https:\/\/example\.org\/install\/cloud-dot-1\.12\.16-/);
-  assert.doesNotMatch(line, /https?:\/\/(?!example\.org\/install\/)|https?:\/\/[^\s'"]*[?#]/i);
+  assert.match(line, /--site ['"]https:\/\/example\.org['"]/);
+  const downloads = line.replace(/--site ['"]https:\/\/example\.org['"]/, '');
+  assert.doesNotMatch(downloads, /https?:\/\/(?!example\.org\/install\/)|https?:\/\/[^\s'"]*[?#]/i);
   assert.doesNotMatch(line, /ignore=|private-info|#old/);
-  assert.doesNotMatch(line, /github|\b(?:git|node|npm|npx)\b/i);
+  assert.match(line, /runtime\/node/);
+  assert.doesNotMatch(line.replace('runtime/node', ''), /github|\b(?:git|node|npm|npx)\b/i);
   assert.doesNotMatch(line, /\|\s*(?:\/bin\/)?(?:sh|bash|zsh|pwsh|powershell|iex|invoke-expression)\b/i);
   if (windows) {
     assert.match(line, /Get-Command codex\.exe/);

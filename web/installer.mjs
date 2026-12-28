@@ -4,6 +4,7 @@ export function installCommand(platform, assets, origin) {
   const { version, hashes } = assets
   if (!/^https:\/\/(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::\d+)?$/i.test(origin) ||
       !/^\d+\.\d+\.\d+$/.test(version)) throw Error('invalid_release')
+  if (new URL(origin).origin !== origin) throw Error('invalid_release')
   const hash = key => {
     const value = hashes[key]
     if (!/^[a-f0-9]{64}$/.test(value)) throw Error('invalid_package')
@@ -26,6 +27,8 @@ export function installCommand(platform, assets, origin) {
       'if [ "$(uname -s)" = Darwin ]; then sum=$(shasum -a 256 < "$f"); else sum=$(sha256sum < "$f"); fi;',
       '[ "${sum%% *}" = "$h" ] || { echo "Cloud DOT checksum mismatch"; exit 1; };',
       'mkdir -p "$d"; tar -xzf "$f" -C "$d";',
+      'plugin="$d/versions/' + version + '/$p/plugins/cloud-dot";',
+      '"$plugin/runtime/node" "$plugin/install-site.mjs" --site "' + origin + '";',
       'codex plugin marketplace add "$d";',
       ...(assets.signed ? ['printf %s "' + origin + '/install/" > "$d/update-source";'] : []),
       'codex plugin add cloud-dot@jamanna-cloud-dot)'
@@ -52,6 +55,8 @@ export function installCommand(platform, assets, origin) {
     "if ([BitConverter]::ToString($sum).Replace('-','') -ne $h) { throw 'Cloud DOT checksum mismatch' };",
     "New-Item -ItemType Directory -Force -Path $d | Out-Null;",
     "tar.exe -xzf $f -C $d; if ($LASTEXITCODE) { throw 'Cloud DOT extraction failed' };",
+    "$plugin=Join-Path $d ('versions/" + version + "/'+$p+'/plugins/cloud-dot');",
+    "& (Join-Path $plugin 'runtime/node.exe') (Join-Path $plugin 'install-site.mjs') --site '" + origin + "'; if ($LASTEXITCODE) { throw 'Cloud DOT site setup failed' };",
     "& $c plugin marketplace add $d; if ($LASTEXITCODE) { throw 'Could not add Cloud DOT marketplace' };",
     ...(assets.signed ? ["[IO.File]::WriteAllText((Join-Path $d 'update-source'),'" + origin + "/install/');"] : []),
     "& $c plugin add cloud-dot@jamanna-cloud-dot; if ($LASTEXITCODE) { throw 'Could not install Cloud DOT' }",

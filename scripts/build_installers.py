@@ -32,7 +32,7 @@ FILES = """
 LICENSE plugin.json mcp.json server.mjs host.mjs catalog.mjs conversation.mjs live.mjs actions.mjs progress.mjs updater.mjs
 device-manager.mjs device-store.mjs device-view.mjs link.mjs media.mjs pairing.mjs
 notifications.mjs push-sender.mjs vendor/web-push/index.cjs vendor/web-push/LICENSE
-panel.mjs relay-settings.mjs wake.mjs desktop/bridge.mjs desktop/index.html
+panel.mjs install-site.mjs relay-settings.mjs wake.mjs desktop/bridge.mjs desktop/index.html
 desktop/page.mjs desktop/style.css skills/cloud-dot-info/SKILL.md vendor/mcp-apps.js
 vendor/mcp-apps.LICENSE vendor/qrcode.mjs vendor/qrcode.LICENSE vendor/ws/LICENSE
 vendor/ws/browser.js vendor/ws/index.js vendor/ws/package.json vendor/ws/wrapper.mjs
