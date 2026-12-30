@@ -63,6 +63,14 @@ class InstallerTests(unittest.TestCase):
                     names = archive.getnames()
                     self.assertEqual(len(names), len(set(names)))
                     self.assertEqual(names[-1], builder.MARKET)
+                    manifest = json.loads(archive.extractfile(prefix + 'plugin.json').read())
+                    ui = manifest['extensions']['com.openai']['interface']
+                    for field, edge in [('logo', 256), ('logoDark', 256), ('composerIcon', 64)]:
+                        self.assertTrue(ui[field].startswith('./assets/'))
+                        asset = archive.extractfile(prefix + ui[field][2:]).read()
+                        self.assertEqual(asset[:8], b'\x89PNG\r\n\x1a\n')
+                        self.assertEqual(asset[16:24], edge.to_bytes(4, 'big') * 2)
+                        self.assertEqual(asset, (builder.PLUGIN / ui[field]).read_bytes())
                     self.assertIn(prefix + 'desktop-direct.mjs', names)
                     self.assertIn(prefix + 'runtime/' + binary, names)
                     mesh = prefix + 'runtime/dot-mesh' + suffix

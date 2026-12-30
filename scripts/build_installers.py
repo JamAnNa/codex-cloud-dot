@@ -32,6 +32,7 @@ SHA256 = {
 
 # Only package the plugin's files, never a developer's entire working directory.
 FILES = """
+assets/logo.png assets/composer.png
 LICENSE plugin.json mcp.json server.mjs host.mjs catalog.mjs conversation.mjs live.mjs actions.mjs progress.mjs updater.mjs
 device-manager.mjs device-store.mjs device-view.mjs desktop-direct.mjs link.mjs media.mjs pairing.mjs
 notifications.mjs push-sender.mjs vendor/web-push/index.cjs vendor/web-push/LICENSE
