@@ -201,24 +201,29 @@ function updateProgress(row, progress, live) {
   if (!live) row.progress.details.open = false
 }
 
-// Device rather than screen width, so rotating a phone never reveals the installer.
+// Use the device, not viewport width. A touch laptop can use the desktop installer.
 function desktopPlatform({ userAgentData, userAgent = '', platform = '', maxTouchPoints = 0 }) {
   if (userAgentData?.mobile || /Android|iPhone|iPad|iPod|Mobile/i.test(userAgent)) return null
   const os = userAgentData?.platform || platform
-  if (/^Mac/i.test(os) && maxTouchPoints > 1) return null
-  if (/^Win/i.test(os)) return 'windows'
-  return /^(Mac|Linux|Chrome OS)/i.test(os) ? 'unix' : null
+  if (/Android|iOS|iPad|iPhone|iPod/i.test(os)) return null
+  if (/Mac/i.test(os || userAgent) && maxTouchPoints > 1) return null
+  if (/^Win/i.test(os) || /Windows NT/i.test(userAgent)) return 'windows'
+  return /^(Mac|Linux|Chrome OS)/i.test(os) || /Macintosh|X11|CrOS/i.test(userAgent) ? 'unix' : null
 }
 
-function setupInstaller(el) {
-  const platform = desktopPlatform(globalThis.navigator ?? {})
-  if (!platform) return
+function setupInstaller(el, platform) {
   const dialog = el('install-dialog')
   const command = el('install-command')
   const status = el('install-status')
   const assets = el('desktop-install').dataset?.packages
-  if (!assets) return
-  const packages = JSON.parse(assets)
+  let packages
+  try {
+    packages = JSON.parse(assets)
+    installCommand(platform, packages, location.origin)
+  } catch {
+    el('install-unavailable').hidden = false
+    return
+  }
   el('install-updates').hidden = !packages.signed
   const platforms = { windows: 'PowerShell', cmd: 'CMD', unix: '终端' }
   let line
@@ -292,7 +297,14 @@ async function prepareImage(file) {
 
 export function mount(handlers) {
   const el = id => document.getElementById(id)
-  setupInstaller(el)
+  const desktop = desktopPlatform(globalThis.navigator ?? {})
+  el('phone-entry').hidden = Boolean(desktop)
+  if (desktop) {
+    el('start-title').textContent = '在电脑上安装 Cloud DOT'
+    el('start-intro').textContent = '安装后，在 Codex 的插件页打开 Cloud DOT，即可用手机连接这台电脑。'
+    setupInstaller(el, desktop)
+  }
+  el('start').hidden = false
   const draft = el('draft')
   const fileInput = el('attachment-file')
   const preview = el('image-preview')
@@ -318,6 +330,7 @@ export function mount(handlers) {
   const drafts = new Map()
   let catalog = { threads: [], projects: [] }
   let selection = { thread: null }
+  let listDirty = false
   let offerList = true
   let rows = []
   let searchTimer
@@ -409,6 +422,7 @@ export function mount(handlers) {
     const status = phases[phase] || '未配对'
     document.body.dataset.phase = phase
     document.body.classList.toggle('in-chat', inChat)
+    el('status').hidden = Boolean(desktop) && !pairing && !inChat
     el('status').textContent = status
     el('welcome').hidden = inChat
     if ((pairing || inChat) && el('install-dialog').open) el('install-dialog').close()
@@ -430,7 +444,9 @@ export function mount(handlers) {
     if (!inChat && confirm.open) confirm.close()
     if (pairing || inChat) handlers.onCancelScan()
     if (pairing && view.phase !== 'pairing') el('pairing-title').focus()
-    if (!pairing && !inChat && (view.phase === 'pairing' || view.paired)) el('scan').focus()
+    if (!pairing && !inChat && (view.phase === 'pairing' || view.paired)) {
+      el(desktop ? 'desktop-install' : 'scan').focus()
+    }
     const wasDevice = isDevice()
     const wasPaired = view.paired
     view = { ...next }
@@ -620,8 +636,16 @@ export function mount(handlers) {
       el('empty').hidden = true
       messages.append(liveRow.item)
     }
-    updateActivity(liveRow, snapshot.actions)
-    updateProgress(liveRow, snapshot.progress, true)
+    // Text deltas reuse these arrays. Update expanded tools and progress only
+    // when the phone receives a replacement snapshot for that section.
+    if (liveRow.lastActions !== snapshot.actions) {
+      updateActivity(liveRow, snapshot.actions)
+      liveRow.lastActions = snapshot.actions
+    }
+    if (liveRow.lastProgress !== snapshot.progress) {
+      updateProgress(liveRow, snapshot.progress, true)
+      liveRow.lastProgress = snapshot.progress
+    }
     setText(liveRow.body, redactPairing(snapshot.text))
     setText(liveRow.status, stages[snapshot.stage] || stages.working)
     if (follow) timeline.scrollTop = timeline.scrollHeight
@@ -698,6 +722,7 @@ export function mount(handlers) {
     drafts.clear()
     catalog = { threads: [], projects: [] }
     selection = { thread: null }
+    listDirty = false
     offerList = true
     rows = []
     editingSearch = false
@@ -754,6 +779,7 @@ export function mount(handlers) {
     el('create-note').textContent = createReason || '新对话将使用所选项目的工作区。'
     el('navigation-note').textContent = blocked
     el('navigation-note').hidden = !blocked
+    if (!drawer.open || listDirty) return
     for (const { button, info, item, date, timestamp } of rows) {
       date.textContent = view.activity?.get(item.id) || timestamp
       button.setAttribute('aria-disabled', String(Boolean(blocked)))
@@ -882,11 +908,19 @@ export function mount(handlers) {
       search.value = query
       editingSearch = false
     }
+    // A catalog refresh must not rebuild off-screen thread rows while
+    // history or a streaming reply is arriving.
+    listDirty = true
+    if (drawer.open) paintCatalog()
+    if (!selection.thread) refreshThread()
+    offerInitialList()
+  }
+
+  function paintCatalog() {
+    listDirty = false
     fillProjects(filter, '全部项目')
     fillProjects(project, '请选择项目')
     renderList()
-    if (!selection.thread) refreshThread()
-    offerInitialList()
   }
 
   function offerInitialList() {
@@ -899,6 +933,7 @@ export function mount(handlers) {
   function openDrawer(create) {
     if (!isDevice() || (create && navigationReason())) return
     offerList = false
+    if (listDirty) paintCatalog()
     el('browse').hidden = create
     el('create-panel').hidden = !create
     el('drawer-title').textContent = create ? '新建对话' : '项目与对话'
@@ -906,9 +941,9 @@ export function mount(handlers) {
       const preferred = filter.value || String(selection.thread?.projectId ?? '')
       project.value = catalog.projects.some(p => String(p.id) === preferred) ? preferred : ''
     }
-    refreshNavigation()
     if (!drawer.open) drawer.showModal()
     else el('drawer-title').focus()
+    refreshNavigation()
   }
 
   function runSearch() {
@@ -1065,17 +1100,19 @@ export function mount(handlers) {
   })
   globalThis.addEventListener?.('pageshow', () => { suspended = false })
 
-  el('scan').onclick = () => {
-    scanProblem('')
-    return handlers.onScan()
-  }
-  el('album').onclick = () => imageInput.click()
-  imageInput.onchange = () => {
-    const file = imageInput.files?.[0]
-    imageInput.value = ''
-    if (!file || view.paired || view.phase === 'pairing') return
-    scanProblem('')
-    return handlers.onImage(file)
+  if (!desktop) {
+    el('scan').onclick = () => {
+      scanProblem('')
+      return handlers.onScan()
+    }
+    el('album').onclick = () => imageInput.click()
+    imageInput.onchange = () => {
+      const file = imageInput.files?.[0]
+      imageInput.value = ''
+      if (!file || view.paired || view.phase === 'pairing') return
+      scanProblem('')
+      return handlers.onImage(file)
+    }
   }
   el('cancel-pairing').onclick = () => handlers.onDisconnect()
   el('unbind').onclick = () => confirm.showModal()

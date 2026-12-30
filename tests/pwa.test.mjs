@@ -115,23 +115,18 @@ test('iPhone and touch iPad show manual steps until launched from the home scree
   }
 });
 
-test('native prompts are deferred until a click, consumed once and independent of notification permission', async () => {
-  const { win, buttons, log } = fixture({ navigator: { userAgent: 'Desktop' } });
-  assert.ok(buttons.every(button => button.hidden));
-  const prompt = outcome => win.emit('beforeinstallprompt', {
-    preventDefault() { log.push('defer'); },
-    async prompt() { log.push('prompt'); }, userChoice: Promise.resolve({ outcome }),
-  });
-  prompt('dismissed');
-  assert.ok(buttons.every(button => !button.hidden));
-  assert.equal(buttons[0].querySelector('span').textContent, '安装网页版 Cloud DOT');
-  assert.equal(log.at(-1), 'defer');
-  await buttons[1].onclick();
-  assert.ok(buttons.every(button => button.hidden));
-  prompt('accepted');
-  await buttons[0].onclick();
-  assert.ok(buttons.every(button => button.hidden));
-  assert.deepEqual(log.slice(1), ['defer', 'prompt', 'defer', 'prompt']);
+test('desktop cannot reveal a web installer when the browser offers a PWA', async () => {
+  let offered=0;
+  const {win,buttons,el,mode}=fixture({navigator:{userAgent:'Desktop',platform:'Win32',install(){offered++}}});
+  assert.ok(buttons.every(button=>button.hidden));
+  win.emit('beforeinstallprompt',{preventDefault(){},prompt(){offered++}});
+  win.emit('appinstalled');
+  mode.emit('change');
+  assert.ok(buttons.every(button=>button.hidden));
+  assert.equal(el('pwa-native').hidden,true);
+  for(const button of buttons)await button.onclick();
+  assert.equal(offered,0);
+  assert.equal(el('pwa-help').open,false);
 });
 
 test('Android browser menu fallback closes on appinstalled and never reopens installation in standalone mode', async () => {
@@ -260,7 +255,7 @@ test('existing subscriptions reconcile without prompting, notification clicks ex
   await f.manager.subscribe({ applicationServerKey: bytes });
   f.pwa.sync({ enabled: true, key });
   await settle();
-  assert.deepEqual(f.log.slice(2), [['setPush', payload, key]]);
+  assert.deepEqual(f.log.slice(2), [['setPush', payload, key, true]]);
   f.workers.emit('message', { data: { type: 'approve' } });
   f.workers.emit('message', { data: { type: 'dot-notification-open', action: 'approve', text: 'private' } });
   f.pwa.revoked();
@@ -392,4 +387,17 @@ test('storage error, missing runtime key and blocked site permission are distinc
   f.win.Notification.permission='denied';
   f.pwa.sync({key,enabled:false},'1.12.24');
   blocked(f,/Edge.*网站设置/);
+});
+
+test('a deferred push offer shows loading instead of asking for a plugin update',async()=>{
+  const f=fixture();
+  f.phone.checkPush=async()=>true;
+  await settle();
+  f.pwa.sync({pending:true,id:'initial'},'1.12.30');
+  blocked(f,/正在读取电脑上的通知设置/);
+  assert.equal(f.el('push-check').hidden,true);
+  await f.toggle.onclick();
+  assert(!f.log.includes('permission'));
+  f.pwa.sync({key,enabled:false},'1.12.30');
+  assert.equal(f.toggle.attrs['aria-disabled'],'false');
 });

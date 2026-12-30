@@ -19,7 +19,7 @@ export function setupPwa({ phone, ui, win = window, doc = document, nav = naviga
   const android = /Android/i.test(nav.userAgent) || nav.userAgentData?.platform === 'Android';
   const edgeAndroid = android && (/EdgA?\//i.test(nav.userAgent) ||
     nav.userAgentData?.brands?.some(entry => /Microsoft Edge/i.test(entry.brand)));
-  const mobile = apple || android || /Mobile/.test(nav.userAgent);
+  const mobile = apple || android || nav.userAgentData?.mobile === true || /Mobile/i.test(nav.userAgent);
   const mode = win.matchMedia?.('(display-mode: standalone)');
   const installed = () => mode?.matches || nav.standalone === true;
   const buttons = [el('pwa-install'), el('pwa-drawer-install')];
@@ -36,13 +36,12 @@ export function setupPwa({ phone, ui, win = window, doc = document, nav = naviga
   function updateInstall() {
     // On Android, accepting a prompt does not prove an icon was created.
     // Keep the help entry in a browser tab until launched as an app.
-    const hide = installed() || (!mobile && (added || !canInstall()));
+    const hide = !mobile || installed();
     for (const button of buttons) {
       button.hidden = hide;
-      button.querySelector('span').textContent = !mobile ? '安装网页版 Cloud DOT' :
-        added ? '没有看到桌面图标？' : '添加到主屏幕';
+      button.querySelector('span').textContent = added ? '没有看到桌面图标？' : '添加到主屏幕';
     }
-    native.hidden = installed() || !canInstall() || (added && !prompt);
+    native.hidden = hide || !canInstall() || (added && !prompt);
     if (installed() && help.open) help.close();
   }
 
@@ -67,7 +66,7 @@ export function setupPwa({ phone, ui, win = window, doc = document, nav = naviga
   }
 
   async function install() {
-    if (installed()) return;
+    if (!mobile || installed()) return;
     if (added || !canInstall()) return instructions();
     try {
       if (prompt) {
@@ -96,6 +95,7 @@ export function setupPwa({ phone, ui, win = window, doc = document, nav = naviga
   el('pwa-help-close').onclick = () => help.close();
   win.addEventListener('beforeinstallprompt', event => {
     event.preventDefault();
+    if (!mobile) return;
     added = false;
     prompt = event;
     updateInstall();
@@ -114,6 +114,7 @@ export function setupPwa({ phone, ui, win = window, doc = document, nav = naviga
     if (!registration) return '正在准备通知服务，请稍候。';
     if (!registration.pushManager) return '当前浏览器没有提供推送服务，请使用支持 Web Push 的浏览器。';
     if (!connection) return '请先连接电脑，再更改任务通知。';
+    if (connection.pending) return '正在读取电脑上的通知设置，完成后即可更改。';
     if (checkFailure) return checkFailure;
     if (connection.error) return '电脑端无法读取通知设置，请检查电脑上的 Cloud DOT 存储后重新连接。';
     if (!connection.enabled && notifications.permission === 'denied') {
@@ -133,7 +134,7 @@ export function setupPwa({ phone, ui, win = window, doc = document, nav = naviga
     toggle.setAttribute('aria-checked', String(!!connection?.enabled));
     toggle.setAttribute('aria-disabled', String(!!blocked));
     toggle.title = blocked;
-    const canCheck = connection && !pending && !checking && nav.onLine !== false &&
+    const canCheck = connection && !connection.pending && !pending && !checking && nav.onLine !== false &&
       registration?.pushManager && notifications && win.PushManager && (!apple || installed()) &&
       notifications.permission !== 'denied' && typeof phone.checkPush === 'function';
     recheck.hidden = !(canCheck && (!connection.key || connection.error || checkFailure));
@@ -197,7 +198,7 @@ export function setupPwa({ phone, ui, win = window, doc = document, nav = naviga
       } else {
         subscription = stored;
         // Subscription endpoints may rotate without a permission change.
-        await phone.setPush(stored.toJSON(), state.key);
+        await phone.setPush(stored.toJSON(), state.key, true);
       }
     } catch {
       if (connection === state) message = '暂时无法核对通知订阅，请重新连接电脑。';

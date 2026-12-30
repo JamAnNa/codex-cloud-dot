@@ -151,6 +151,25 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
     catch { return { error:true }; }
   }
 
+  // Notification storage can require a separate Windows process. Keep it
+  // outside the ordered inbound queue only for peers that support a later offer.
+  function deferPushOffer() {
+    const pending = { pending:true, id:randomUUID() };
+    const session = challenge, peer = client, device = bindingId;
+    const active = () => online && phase === 'paired' && pushOffer === pending &&
+      session === challenge && peer === client && device === bindingId;
+    pushOffer = pending;
+    void track(async () => {
+      const offer = await readPushOffer();
+      if (!active()) return;
+      const current = await isCurrent();
+      if (!active()) return;
+      if (!current) return stop('revoked');
+      pushOffer = offer;
+      notify({type:'push_info',id:pending.id,connectorVersion,push:offer});
+    }).catch(() => { if (active()) stop('offline'); });
+  }
+
   function notifyReady() {
     notify({ type: 'ready', connectorVersion, pushCheck:!!reminders, push:pushOffer, busy: tasks.size > 0, scope, active: view.selected, images: imageSupport,
       perThread, live, progress:progressEnabled, tasks: perThread ? Array.from(tasks.values(), taskState) : undefined });
@@ -440,7 +459,11 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
           progressEnabled = live && packet.progress === true;
           try { await account(); }
           catch { stopWatch?.(); notify({ type: 'locked' }); return; }
-          if (packet.push === true) pushOffer = await readPushOffer();
+          if (packet.challenge !== challenge || !online || phase !== 'paired') return;
+          if (packet.push === true) {
+            if (reminders && packet.pushDeferred === true && perThread) deferPushOffer();
+            else pushOffer = await readPushOffer();
+          }
           if (packet.challenge !== challenge || !online) return;
           notifyReady();
           showNextApproval();
@@ -450,7 +473,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
         if (!Number.isSafeInteger(packet.seq) || packet.seq <= lastSequence) return;
         lastSequence = packet.seq;
         if (packet.type === 'disconnect') return revoke();
-        if (packet.type === 'push_seen' && pushOffer?.enabled && validId(packet.id)) {
+        if (packet.type === 'push_seen' && (pushOffer?.enabled || pushOffer?.pending) && validId(packet.id)) {
           reminders?.seen(packet.id);
           return;
         }
@@ -464,15 +487,24 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
           return;
         }
         if (packet.type === 'push_set' && validId(packet.id)) {
-          let ok = false;
-          if (pushOffer?.key && reminders) {
-            try { ok = await reminders.set(packet.subscription, packet.key); }
-            catch { /* Return only a generic result, never copy a subscription into an error. */ }
+          const offer = pushOffer;
+          const update = async () => {
+            let ok = false;
+            if (offer?.key && reminders) {
+              try { ok = await reminders.set(packet.subscription, packet.key); }
+              catch { /* Never copy a subscription into an error. */ }
+            }
+            if (packet.challenge !== challenge || !online || packet.client !== client) return;
+            if (ok && offer === pushOffer) offer.enabled = packet.subscription !== null;
+            notify({type:'push_result',id:packet.id,ok});
+          };
+          // The phone reconciles an existing subscription after every reconnect.
+          // Only that refresh can run behind the next message or approval.
+          if (packet.refresh === true && offer?.enabled && packet.subscription) {
+            void track(update).catch(() => {});
+            return;
           }
-          if (packet.challenge !== challenge || !online) return;
-          if (ok) pushOffer.enabled = packet.subscription !== null;
-          notify({type:'push_result',id:packet.id,ok});
-          return;
+          return update();
         }
         if (['catalog','select','older','create'].includes(packet.type)) return navigate(packet);
         if (packet.type === 'image_get') return readImage(packet);

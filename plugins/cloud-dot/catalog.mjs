@@ -217,8 +217,18 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
     return messages;
   }
 
-  async function history(id, { cursor, actions = false, progress = false } = {}) {
+  async function history(id, options) {
+    return (await historyWithThread(id, options)).page;
+  }
+
+  // Keep the authorized metadata local and outside the serialized page budget.
+  async function historyWithThread(id, options) {
     const thread = await get(id);
+    return { thread, page: await historyPage(thread, options) };
+  }
+
+  async function historyPage(thread, { cursor, actions = false, progress = false } = {}) {
+    const { id } = thread;
     media.select(id);
     if (fresh.has(id)) return { messages: [], nextCursor: null };
     for (let limit = 12; limit > 0; limit = Math.floor(limit / 2)) {
@@ -414,5 +424,5 @@ export function createCatalog({ signal, expectedIdentity } = {}) {
     return true;
   }
 
-  return { identity, idle, list, get, history, image, create, send, watch, close: abort };
+  return { identity, idle, list, get, history, historyWithThread, image, create, send, watch, close: abort };
 }

@@ -148,6 +148,7 @@ test('desktop install starts hidden and targets the published plugin without a d
 
 for (const [name, device, shell] of [
   ['Windows', { platform: 'Win32', maxTouchPoints: 10 }, 'powershell'],
+  ['Windows UA only', {userAgent:'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}, 'powershell'],
   ['macOS', { platform: 'MacIntel' }, 'unix'],
   ['Linux', { userAgentData: { platform: 'Linux', mobile: false } }, 'unix']
 ]) {
@@ -156,6 +157,12 @@ for (const [name, device, shell] of [
     const clipboard = { async writeText(text) { writes.push(text); } };
     const { el } = fixture(t, [], { ...device, clipboard });
     assert.equal(el('desktop-install').hidden, false);
+    assert.equal(el('phone-entry').hidden, true);
+    assert.equal(el('status').hidden, true);
+    assert.equal(el('scan').onclick, undefined);
+    assert.equal(el('album').onclick, undefined);
+    assert.equal(el('qr-image').onchange, undefined);
+    assert.doesNotMatch(el('start-intro').textContent, /扫码|二维码/);
     assert.equal(el('install-dialog').open, false);
     el('desktop-install').onclick();
     assert.equal(el('install-dialog').open, true);
@@ -208,16 +215,30 @@ for (const [name, device] of [
   ['Android', { platform: 'Linux armv8l', userAgent: 'Android Mobile' }],
   ['mobile UA hints', { userAgentData: { mobile: true, platform: 'Linux' } }],
   ['iPhone', { platform: 'iPhone', userAgent: 'iPhone' }],
+  ['Android tablet UA hint', {userAgent:'X11',userAgentData:{mobile:false,platform:'Android'}}],
   ['iPad desktop mode', { platform: 'MacIntel', maxTouchPoints: 5 }],
   ['unknown device', {}]
 ]) {
   test(name + ' keeps pairing controls without the desktop install button', t => {
     const { el } = fixture(t, [], device);
     assert.equal(el('desktop-install').hidden, true);
+    assert.equal(el('phone-entry').hidden, false);
     assert.equal(el('scan').hidden, false);
     assert.equal(el('album').hidden, false);
   });
 }
+
+test('desktop installer remains the only action when a paired session ends', t => {
+  const {el,ui}=fixture(t,[],{platform:'Win32'});
+  ui.render({phase:'online',paired:true});
+  assert.equal(el('welcome').hidden,true);
+  assert.equal(el('chat').hidden,false);
+  assert.equal(el('status').hidden,false);
+  ui.render({phase:'unpaired',paired:false});
+  assert.equal(document.activeElement,el('desktop-install'));
+  assert.equal(el('phone-entry').hidden,true);
+  assert.equal(el('desktop-install').hidden,false);
+});
 
 test('camera denial leads to local album decoding and a six-digit confirmation', async t => {
   assert.doesNotMatch(html, /邀请链接|系统相机|#pair=|id="link-form"|style=|<script(?![^>]*src=)/);

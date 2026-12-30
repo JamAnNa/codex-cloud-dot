@@ -13,6 +13,7 @@ import { WebSocketServer } from '../plugins/cloud-dot/vendor/ws/wrapper.mjs';
 // In-memory App Server. Never use a real profile, listener, account or executable.
 process.env.CODEX_HOME = join(tmpdir(), 'synthetic-' + randomUUID());
 const { createCatalog } = await import('../plugins/cloud-dot/catalog.mjs');
+const { deviceView } = await import('../plugins/cloud-dot/device-view.mjs');
 const root = {
   id: randomUUID(), source: 'vscode', parentThreadId: null, updatedAt: 123,
   ephemeral: false, cwd: join(tmpdir(), 'fixture'), preview: 'Synthetic seed',
@@ -97,6 +98,71 @@ test('untrusted IDs cannot request turns, resume or use an unlisted thread', asy
   await assert.rejects(catalog.send(foreign, 'test'), { code: 'thread_unavailable' });
   await assert.rejects(catalog.get('invalid'), { code: 'thread_unavailable' });
   assert.ok(!calls.some(c => ['thread/read', 'thread/resume', 'turn/start', 'thread/turns/list'].includes(c.method)));
+});
+
+test('selection and pagination each use a single authorized lookup and keep private metadata local', async t => {
+  const row = { ...root, cwd: join(tmpdir(), 'private-path', 'workspace', 'project'), name: 'first' };
+  const { catalog, calls } = fixture(t, (method, params) => {
+    if (method === 'thread/list') {
+      assert.deepEqual(params.includedThreadIds, [row.id]);
+      assert.equal(params.currentAccountOnly, true);
+      assert.equal(params.archived, false);
+      return { data: [row] };
+    }
+    if (method === 'thread/turns/list') {
+      assert.equal(params.threadId, row.id);
+      assert.equal(params.cursor, row.name === 'first' ? undefined : 'private-cursor');
+      return { data: [], nextCursor: params.cursor ? null : 'private-cursor' };
+    }
+  });
+  const view = deviceView(catalog);
+  await catalog.identity();
+  const expected = ['account/read', 'thread/list', 'account/read', 'thread/turns/list', 'account/read', 'account/read'];
+  for (const type of ['select', 'older']) {
+    const start = calls.length;
+    const result = await view.navigate({ type, threadId: row.id, cursor: 'fake', thread: { title: 'fake' } });
+    assert.deepEqual(calls.slice(start).map(c => c.method), expected);
+    assert.equal(result.thread.title, row.name);
+    assert.equal(result.thread.project, 'workspace / project');
+    assert.equal(result.more, type === 'select');
+    assert.doesNotMatch(JSON.stringify(result), /private-path|private-cursor|never transfer|cwd|modelProvider|fake/);
+    row.name = 'updated';
+  }
+  const count = calls.length;
+  await assert.rejects(view.navigate({type:'older', threadId:row.id}), {code:'list_changed'});
+  assert.equal(calls.length, count);
+});
+
+test('navigation rejects a changed account before exposing history or selecting the thread', async t => {
+  let account = fakeUser;
+  const { catalog, calls } = fixture(t, method => {
+    if (method === 'account/read') return account;
+    if (method === 'thread/turns/list') {
+      account = { ...fakeUser, userId: 'other' };
+      return { data: [] };
+    }
+  });
+  const view = deviceView(catalog);
+  await assert.rejects(view.navigate({type:'select', threadId:root.id}), {code:'account_changed'});
+  assert.equal(view.loaded, false);
+  assert.equal(view.selected, undefined);
+  assert.equal(calls.filter(c => c.method === 'thread/list').length, 1);
+});
+
+test('a new unsaved draft still checks its local identity and never requests turns', async t => {
+  const draft = { ...root, preview: '', status: { type: 'idle' } };
+  const { catalog, calls } = fixture(t, method => {
+    if (method === 'thread/list') return { data: [] };
+    if (method === 'thread/start' || method === 'thread/read') return { thread: draft };
+  });
+  await catalog.create(root.cwd);
+  const start = calls.length;
+  const result = await deviceView(catalog).navigate({ type:'select', threadId:root.id });
+  assert.equal(result.thread.id, root.id);
+  assert.equal(result.more, false);
+  assert.deepEqual(result.messages, []);
+  assert.deepEqual(calls.slice(start).map(c => c.method), ['account/read','thread/list','thread/read','account/read']);
+  assert.deepEqual(await catalog.history(root.id), { messages: [], nextCursor: null });
 });
 
 test('an account change during a list discards all results and blocks subsequent operations', async t => {

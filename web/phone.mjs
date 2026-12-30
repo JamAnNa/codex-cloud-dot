@@ -22,10 +22,11 @@ const failures = {
 const uncertain = '未能确认结果，请先查看电脑端，避免重复发送。';
 export function createPhone({ origin, ui, store, socket, onPush, onUnpair, foreground, online = () => true }) {
   let pushRequest, pushOffered = false, pushEnabled = false, canCheckPush = false;
-  let pushCheck, connectorVersion;
+  let pushCheck, connectorVersion, deferredOffer;
 
   function syncPush(offer, version) {
     connectorVersion = typeof version === 'string' && /^\d{1,6}\.\d{1,2}\.\d{1,8}$/.test(version) ? version : undefined;
+    deferredOffer = offer?.pending && typeof offer.id === 'string' ? offer.id : null;
     pushOffered = isDevice() && typeof offer?.key === 'string' && !!offer.key;
     pushEnabled = pushOffered && offer.enabled === true;
     if (onPush && isDevice()) onPush(offer || {}, connectorVersion);
@@ -39,7 +40,7 @@ export function createPhone({ origin, ui, store, socket, onPush, onUnpair, foreg
   }
 
   function checkPush() {
-    if (!connected || !isDevice() || pushRequest || pushCheck) return Promise.resolve(false);
+    if (!connected || !isDevice() || deferredOffer || pushRequest || pushCheck) return Promise.resolve(false);
     // An older connector only sends its capabilities on hello. Reconnect
     // without resetting the saved binding or replaying user input.
     if (!canCheckPush) {
@@ -62,13 +63,13 @@ export function createPhone({ origin, ui, store, socket, onPush, onUnpair, foreg
     else request.reject(Error('subscription_update_failed'));
   }
 
-  function setPush(subscription, key) {
+  function setPush(subscription, key, refresh = false) {
     if (!connected || !isDevice() || !pushOffered || pushRequest) return Promise.reject(Error('unavailable'));
     const id = crypto.randomUUID();
     return new Promise((resolve,reject) => {
       const timer = setTimeout(() => finishPush(false), 15000);
       pushRequest = {id, timer, resolve, reject, enabled:subscription !== null};
-      send({type:'push_set', id, subscription, key}).catch(() => {
+      send({type:'push_set', id, subscription, key, refresh}).catch(() => {
         if (pushRequest?.id === id) finishPush(false);
       });
     });
@@ -77,7 +78,7 @@ export function createPhone({ origin, ui, store, socket, onPush, onUnpair, foreg
   // A foreground receipt suppresses a redundant system notification. It is
   // deliberately separate from the action that accepts or declines approval.
   function seen(id) {
-    if (pushEnabled && pushOffered && foreground?.()) send({type:'push_seen',id}).catch(() => {});
+    if ((deferredOffer || (pushEnabled && pushOffered)) && foreground?.()) send({type:'push_seen',id}).catch(() => {});
   }
 
   function openNotification() {
@@ -324,6 +325,7 @@ export function createPhone({ origin, ui, store, socket, onPush, onUnpair, foreg
   }
 
   function lost() {
+    deferredOffer = null;
     pushOffered = canCheckPush = false;
     finishCheck(false);
     finishPush(false);
@@ -404,7 +406,7 @@ export function createPhone({ origin, ui, store, socket, onPush, onUnpair, foreg
           client = crypto.randomUUID();
           challenge = data.challenge;
           if (pairing) await send({ type: 'pair', scope, secret: pairing.next });
-          else await send({ type: 'hello', scope: saved?.scope, images: isDevice(), perThread: isDevice(), live: isDevice() && typeof ui.live === 'function', progress: isDevice() && typeof ui.live === 'function', push: isDevice() && !!onPush });
+          else await send({ type: 'hello', scope: saved?.scope, images: isDevice(), perThread: isDevice(), live: isDevice() && typeof ui.live === 'function', progress: isDevice() && typeof ui.live === 'function', push: isDevice() && !!onPush, pushDeferred: isDevice() && !!onPush });
           return;
         }
         if (!client || data.client !== client || data.challenge !== challenge) return;
@@ -430,6 +432,7 @@ export function createPhone({ origin, ui, store, socket, onPush, onUnpair, foreg
           cancelImages();
           imageSupport = false;
           lockNotice = true;
+          deferredOffer = null;
           pushOffered = canCheckPush = false;
           finishCheck(false);
           finishPush(false);
@@ -466,15 +469,19 @@ export function createPhone({ origin, ui, store, socket, onPush, onUnpair, foreg
           if (currentTask()) ui.updateMessage(currentTask().id, '已重连，等待本轮回复');
           render('online', legacyBusy ? '电脑正在处理上一条消息，请稍候。' : '');
           if (isDevice()) {
-            list(catalog.query);
+            // The connector handles navigation in order. Resume the visible thread
+            // before enumerating projects so a slow list cannot hold up messages.
             const threadId = pref || [...tasks.values()].find(job => job.reviewing)?.threadId || saved.lastThread || data.active;
             if (threadId && (perThread || (!legacyBusy && !tasks.size))) request('select', {threadId});
+            list(catalog.query);
           }
           return;
         }
         if (!connected) return;
         if (data.type === 'push_info') {
-          if (data.id && pushCheck?.id === data.id) {
+          if (data.id && data.id === deferredOffer) {
+            syncPush(data.push, data.connectorVersion);
+          } else if (data.id && pushCheck?.id === data.id) {
             finishCheck(true);
             syncPush(data.push, data.connectorVersion);
           }

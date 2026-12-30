@@ -285,3 +285,18 @@ test('clearing, switching and reloading history do not carry progress to the nex
   assert.deepEqual(list.all('turn-progress').map(entry => entry.open), [false, false])
   assert.equal(list.all('live-status').length, 0)
 })
+
+test('token-only deltas skip unchanged command and progress snapshots', t=>{
+  const {ui,list}=fixture(t)
+  let toolReads=0,progressReads=0
+  const actions=[{...command,get status(){toolReads++;return 'inProgress'}}]
+  const progress=[{id:'p',kind:'commentary',get text(){progressReads++;return 'working'}}]
+  ui.live({stage:'working',text:'',actions,progress})
+  const reads=[toolReads,progressReads]
+  assert.ok(reads.every(count=>count>0))
+  for(let i=1;i<=50;i++)ui.live({stage:'writing',text:'x'.repeat(i),actions,progress})
+  assert.deepEqual([toolReads,progressReads],reads)
+  assert.ok(list.textContent.includes('x'.repeat(50)))
+  ui.live({stage:'working',text:'',actions:[],progress:[]})
+  assert.ok(list.all('details').every(d=>d.hidden))
+})

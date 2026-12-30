@@ -29,6 +29,7 @@ function element(tag, markup = '') {
 }
 
 function fixture(t, handlers = {}) {
+  t.mock.getter(globalThis, 'navigator', () => ({userAgent:'Android Mobile', platform:'Linux armv8l'}));
   const nodes = new Map();
   for (const [markup, tag, id] of html.matchAll(/<(\w+)[^>]*\sid="([^"]+)"[^>]*>/g)) {
     nodes.set(id, element(tag, markup));
@@ -191,3 +192,16 @@ test('only confirming unpairing disconnects and clears the selected conversation
   assert.equal(el('draft').value, '');
   assert.equal(document.activeElement, el('scan'));
 });
+
+test('reconnect shows messages without building a hidden catalog; opening uses the latest page',t=>{
+  const {ui,el}=fixture(t)
+  ui.setThread({thread:threads[0]})
+  ui.setCatalog({projects,threads,loading:false})
+  ui.setCatalog({projects,threads:[threads[1]],loading:false})
+  assert.equal(el('drawer').open,false)
+  assert.equal(buttons(el('thread-groups')).length,0)
+  el('open-threads').onclick()
+  const choices=buttons(el('thread-groups'))
+  assert.equal(choices.length,1)
+  assert.ok(choices[0].textContent.includes(threads[1].title))
+})

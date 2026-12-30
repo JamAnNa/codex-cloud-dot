@@ -130,9 +130,9 @@ async function pairedThreads(t, {live = false, startA = true, trace = false, pus
       push.received.push(kind);
       return 'sent';
     }),
-    store:{isCurrent:async id => id === restored.bindingId,
+    store:{isCurrent:async id => !push?.revoked && id === restored.bindingId,
       ...push && {
-        readPush:async () => { if (push.unavailable) throw Error('device_store_unavailable'); return push.record; },
+        readPush:async () => { if (push.onRead) await push.onRead(); if (push.unavailable) throw Error('device_store_unavailable'); return push.record; },
         writePush:async (id,record) => { push.record=structuredClone(record);return true; },
         clearPush:async () => { push.record=null;return true; }
       }},
@@ -156,7 +156,7 @@ async function pairedThreads(t, {live = false, startA = true, trace = false, pus
     })
   });
   let session = {identity:await credentials(restored.secret), scope:'device-v1', lastThread:a};
-  const store = {get:async () => structuredClone(session), put:async data => {session = structuredClone(data);}};
+  const store = {get:async () => structuredClone(session), put:async data => {session = structuredClone(data);}, remove:async()=>{session=null;}};
   let phone, socket, view, active, catalog, approval;
   const ui = {
     render(next) { view = next; },
@@ -175,7 +175,7 @@ async function pairedThreads(t, {live = false, startA = true, trace = false, pus
   t.after(() => {phone?.suspend(); desktop.close();});
   async function open() {
     phone = createPhone({origin:testOrigin, ui, store, socket:url => socket = relay(url),
-      onPush:push && ((state,version)=>{push.state=state;push.version=version;}), foreground:() => push?.visible
+      onPush:push && ((state,version)=>{push.state=state;push.version=version;push.events?.push(state);}), foreground:() => push?.visible
     });
     await phone.init();
   }
@@ -654,4 +654,150 @@ test('scan GIF, verify, select a thread, exchange, approve once, reconnect and r
   } finally {
     phone.suspend();desktop.close();
   }
+});
+
+test('a slow project list does not block resuming the current thread',async t=>{
+  const identity=await credentials(secret()),socket=localRelay();
+  const challenge=randomUUID(),thread=randomUUID(),order=[];
+  let client,selected,releaseList;
+  const blocked=new Promise(resolve=>{releaseList=resolve});
+  const send=data=>peer.send({...data,client,challenge});
+  const peer=connect({
+    role:'desktop',identity,socket,url:testOrigin.replace('https:', 'wss:')+'/ws',
+    onPeer:present=>present&&peer.send({type:'challenge',challenge}),
+    onError(){},
+    async onData(packet){
+      client=packet.client;
+      if(packet.type==='hello')return send({type:'ready',scope:'device-v1',perThread:true,tasks:[],live:true});
+      order.push(packet.type);
+      if(packet.type==='catalog')await blocked;
+      if(packet.type==='select')await send({type:'result',id:packet.id,thread:{id:thread},messages:[],more:false});
+    }
+  });
+  const phone=createPhone({origin:testOrigin,socket,
+    store:{get:async()=>({identity,scope:'device-v1',lastThread:thread})},
+    ui:{render(){},setThread(v){selected=v.thread;},clearMessages(){},hideApproval(){},toast(){}}
+  });
+  t.after(()=>{releaseList();phone.suspend();peer.close()});
+  await phone.init();
+  await until(()=>order.includes('catalog'),'catalog request');
+  assert.deepEqual(order.slice(0,2),['select','catalog']);
+  await until(()=>selected?.id===thread,'history before catalog result');
+});
+
+test('blocked notification storage never delays live chat or approvals and foreground receipts survive it', async t=>{
+  const gate=Promise.withResolvers();
+  t.after(()=>gate.resolve());
+  const push={received:[],events:[],visible:true,record:{keys:generateKeys(),subscription:fakeSubscription()},onRead:()=>gate.promise};
+  const pair=await pairedThreads(t,{push,live:true});
+  assert.equal(push.state.pending,true);
+  assert.equal(await pair.phone.checkPush(),false);
+  const signal=new AbortController();
+  const decision=pair.first.options.onApproval({kind:'command',command:'fixture'},signal.signal);
+  await until(()=>pair.approval,'approval while storage pending');
+  await pair.phone.decide(pair.approval.id,'accept');
+  assert.equal(await decision,'accept');
+  pair.replyA();
+  await until(()=>!pair.view.working,'reply while storage pending');
+  assert.equal(push.state.pending,true);
+  gate.resolve();
+  await until(()=>push.state?.key,'offer returned');
+  assert.equal(push.state.enabled,true);
+  assert.equal(push.state.key,push.record.keys.publicKey);
+  assert.equal(pair.history.length,1);
+  await wait(1950);
+  assert.deepEqual(push.received,[]);
+});
+
+test('a background completion while authorization loads still notifies once after opt-in is confirmed',async t=>{
+  const gate=Promise.withResolvers();
+  t.after(()=>gate.resolve());
+  const push={received:[],record:{keys:generateKeys(),subscription:fakeSubscription()},onRead:()=>gate.promise};
+  const pair=await pairedThreads(t,{push});
+  pair.replyA();
+  await until(()=>!pair.view.working,'completion before push');
+  await wait(1900);
+  assert.deepEqual(push.received,[]);
+  gate.resolve();
+  await until(()=>push.received.length,'delayed background push');
+  assert.deepEqual(push.received,['completed']);
+});
+
+test('a late offer cannot leak into a reconnected phone or reset the current thread',async t=>{
+  const gate=Promise.withResolvers();
+  t.after(()=>gate.resolve());
+  const push={received:[],events:[],record:{keys:generateKeys(),subscription:fakeSubscription()},onRead:()=>gate.promise};
+  const pair=await pairedThreads(t,{push});
+  const previous=push.state.id;
+  await pair.reconnect(true);
+  assert(push.state.pending);
+  assert.notEqual(push.state.id,previous);
+  gate.resolve();
+  await until(()=>push.state?.key,'new session push offer');
+  assert.equal(push.events.filter(state=>state?.key).length,1);
+  assert.equal(pair.history.length,2);
+  pair.replyA();
+});
+
+test('background push reconciliation does not block selection or sending a follow-up',async t=>{
+  const push={received:[],record:{keys:generateKeys(),subscription:fakeSubscription()}};
+  const pair=await pairedThreads(t,{push});
+  const gate=Promise.withResolvers();
+  t.after(()=>gate.resolve());
+  push.onRead=()=>gate.promise;
+  const refreshing=pair.phone.setPush(push.record.subscription,push.state.key,true);
+  const turn=await pair.sendB();
+  await pair.finishB(turn);
+  gate.resolve();
+  await refreshing;
+  pair.replyA();
+});
+
+test('old phone hello still gets the complete push offer in ready',async t=>{
+  const socket=localRelay(),saved={bindingId:randomUUID(),identity:'fixture',secret:secret(),relayOrigin:testOrigin};
+  const record={keys:generateKeys(),subscription:fakeSubscription()};
+  const desktop=await startPairing(null,{origin:testOrigin,restored:saved,socket,store:{
+    isCurrent:async()=>true,readPush:async()=>record,writePush:async()=>false,clearPush:async()=>false
+  },createCatalog:()=>({identity:async()=>saved.identity,close(){}})});
+  let ready;
+  const phone=connect({role:'phone',socket,url:'wss://dot.example.com/ws',identity:await credentials(saved.secret),
+    onPeer:()=>{},onError:()=>{},onData:packet=>{
+      if(packet.type==='challenge')return phone.send({type:'hello',challenge:packet.challenge,client:randomUUID(),scope:'device-v1',push:true,perThread:true});
+      if(packet.type==='ready')ready=packet;
+    }});
+  t.after(()=>{phone.close();desktop.close()});
+  await until(()=>ready,'legacy hello');
+  assert.deepEqual(ready.push,{enabled:true,key:record.keys.publicKey});
+});
+
+test('revoked binding cannot receive a deferred offer or a background notification',async t=>{
+  const gate=Promise.withResolvers();
+  t.after(()=>gate.resolve());
+  const push={received:[],events:[],record:{keys:generateKeys(),subscription:fakeSubscription()},onRead:()=>gate.promise};
+  const pair=await pairedThreads(t,{push});
+  assert(push.state?.pending);
+  pair.replyA();
+  await until(()=>!pair.view.working,'early completion');
+  push.revoked=true;
+  gate.resolve();
+  await until(()=>!pair.view.paired,'revoked while reading the push record');
+  assert(!push.events.some(s=>s?.key));
+  assert.deepEqual(push.received,[]);
+});
+
+test('deferred storage error does not interrupt the task and can be checked again',async t=>{
+  const gate=Promise.withResolvers();
+  t.after(()=>gate.resolve());
+  const push={received:[],events:[],unavailable:true,onRead:()=>gate.promise};
+  const pair=await pairedThreads(t,{push});
+  assert(push.state?.pending);
+  gate.resolve();
+  await until(()=>push.state?.error,'deferred push failure');
+  assert.equal(pair.view.working,true);
+  push.unavailable=false;
+  assert.equal(await pair.phone.checkPush(),true);
+  assert(push.state.key);
+  assert.equal(push.state.enabled,false);
+  assert.equal(pair.history.length,1);
+  pair.replyA();
 });

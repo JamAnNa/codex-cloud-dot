@@ -6,6 +6,7 @@ export function notifications({ store, binding, origin, expired, send = sendPush
   if (!store.readPush || !store.writePush || !store.clearPush) return;
   let keys, enabled = false, stopped = false, writes = Promise.resolve();
   const waiting = new Map();
+  let reading = 0;
 
   function serial(fn) {
     const result = writes.then(fn);
@@ -24,20 +25,24 @@ export function notifications({ store, binding, origin, expired, send = sendPush
   }
 
   function offer() {
+    reading++;
     return serial(async () => {
       const id = binding();
+      if (stopped) return;
       const saved = await store.readPush(id);
-      if (stopped || !await store.isCurrent(id)) return;
+      const current = !stopped && await store.isCurrent(id);
+      if (!current || stopped || binding() !== id) return;
       enabled = Boolean(saved);
       keys = saved?.keys || keys || generateKeys();
       return {key:keys.publicKey, enabled};
-    });
+    }).finally(() => { reading--; });
   }
 
   function set(subscription, key) {
     return serial(async () => {
       const id = binding();
-      if (stopped || !keys || !await store.isCurrent(id)) return false;
+      if (!keys || stopped || !await store.isCurrent(id)) return false;
+      if (stopped || binding() !== id) return false;
       if (subscription === null) {
         await store.clearPush(id);
         enabled = false;
@@ -47,17 +52,21 @@ export function notifications({ store, binding, origin, expired, send = sendPush
       if (key !== keys.publicKey) return false;
       const clean = validateSubscription(subscription);
       const saved = await store.readPush(id);
+      if (stopped || binding() !== id) return false;
       if (!saved || saved.keys.publicKey !== key || saved.subscription.endpoint !== clean.endpoint ||
           saved.subscription.keys.auth !== clean.keys.auth || saved.subscription.keys.p256dh !== clean.keys.p256dh) {
         if (!await store.writePush(id, {keys,subscription:clean})) return false;
       }
+      if (stopped || binding() !== id) return false;
       enabled = true;
       return true;
     });
   }
 
   function remind(id, kind, valid = () => true) {
-    if (!enabled || stopped || waiting.has(id)) return;
+    // Approvals and completions can arrive while the first offer is loading.
+    // The serial read below runs after that offer and checks opt-in again.
+    if ((!enabled && !reading) || stopped || waiting.has(id)) return;
     const entry = {};
     waiting.set(id, entry);
     entry.timer = setTimeout(async () => {

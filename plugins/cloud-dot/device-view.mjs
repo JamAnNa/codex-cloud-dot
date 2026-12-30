@@ -67,12 +67,17 @@ export function deviceView(catalog, initialThread) {
     if (packet.type === 'older' && (!historyCursor || !selectedLoaded || id !== selected)) {
       throw problem('list_changed');
     }
-    const row = await catalog.get(id);
-    const page = await catalog.history(id, { actions: packet.actions === true, progress: packet.progress === true, cursor: packet.type === 'older' ? historyCursor : undefined });
+    const options = { actions: packet.actions === true, progress: packet.progress === true,
+      cursor: packet.type === 'older' ? historyCursor : undefined };
+    // Older catalog adapters still require a separate authorized lookup.
+    const { thread, page } = catalog.historyWithThread
+      ? await catalog.historyWithThread(id, options)
+      : { thread: await catalog.get(id), page: await catalog.history(id, options) };
+    if (thread?.id !== id) throw problem('thread_unavailable');
     selected = id;
     selectedLoaded = true;
     historyCursor = page.nextCursor;
-    return { thread: summarize(row), messages: page.messages, more: Boolean(historyCursor) };
+    return { thread: summarize(thread), messages: page.messages, more: Boolean(historyCursor) };
   }
 
   return {

@@ -171,9 +171,6 @@ button:active:not([aria-disabled="true"]) { opacity: .72; }
   background: var(--danger-bg);
   color: var(--danger);
 }
-#desktop-install { margin-bottom: 10px; }
-#desktop-install:not([hidden]) ~ #scan { color: var(--ink); background: transparent; border-color: var(--edge); }
-#desktop-install:not([hidden]) ~ #scan:hover { background: var(--hover); }
 #album { margin-top: 10px; }
 .hint { font-size: .8rem; color: var(--muted); margin: 14px auto 24px; }
 details { text-align: left; border-top: 1px solid var(--line); font-size: .91rem; }
