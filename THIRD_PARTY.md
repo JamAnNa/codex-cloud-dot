@@ -7,6 +7,7 @@
 | [@modelcontextprotocol/ext-apps](https://www.npmjs.com/package/@modelcontextprotocol/ext-apps/v/1.7.5) | 1.7.5 | 插件面板与宿主通信，使用官方 app-with-deps 浏览器包 | [项目许可](plugins/cloud-dot/vendor/mcp-apps.LICENSE) |
 | [qrcode-generator](https://www.npmjs.com/package/qrcode-generator/v/2.0.4) | 2.0.4 | 电脑本地生成二维码 | [MIT](plugins/cloud-dot/vendor/qrcode.LICENSE) |
 | [jsQR](https://www.npmjs.com/package/jsqr/v/1.4.0) | 1.4.0 | 在手机本地识别二维码 | [Apache-2.0](web/vendor/jsqr.LICENSE.txt) |
+| [Tailscale tsnet](https://github.com/tailscale/tailscale/tree/v1.94.2/tsnet) | 1.94.2 | 桌面插件的临时用户态组网 | [BSD-3-Clause](https://github.com/tailscale/tailscale/blob/v1.94.2/LICENSE) |
 | [ws](https://www.npmjs.com/package/ws/v/8.23.4) | 8.23.4 | 电脑端 WebSocket 客户端 | [MIT](plugins/cloud-dot/vendor/ws/LICENSE) |
 | [web-push](https://www.npmjs.com/package/web-push/v/4.0.0) | 4.0.0 | 电脑端生成 VAPID 密钥、签名并加密 Web Push 通知 | [MPL-2.0 及随附依赖许可](plugins/cloud-dot/vendor/web-push/LICENSE) |
 | [gorilla/websocket](https://github.com/gorilla/websocket/tree/v1.5.3) | 1.5.3 | Go 中转服务 | [BSD-2-Clause](relay/websocket.LICENSE) |
@@ -35,3 +36,7 @@ esbuild entry.mjs --bundle --platform=node --target=node24 --format=cjs --minify
   --banner:js='/* web-push 4.0.0, MPL-2.0. Copyright 2015 Marco Castelluccio. See LICENSE for sources and all notices. */' \
   --outfile=index.cjs
 ```
+
+## 桌面网络辅助程序
+
+[构建脚本](native/build.py)使用锁定版本的 Go 模块，在临时副本中为 tsnet 日志初始化添加功能开关判断。发布包内的 `runtime/dot-mesh-NOTICES.txt` 随辅助程序提供 Go 运行时及其依赖的许可声明。构建参数和版本升级时的核对步骤见[辅助程序说明](native/README.md)。

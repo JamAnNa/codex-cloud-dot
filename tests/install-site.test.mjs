@@ -16,6 +16,9 @@ test('site argument follows the installer origin on each platform', () => {
    assert.ok(line.includes('versions/1.12.28/'));
    assert.ok(line.includes('--site '+(platform==='unix'?'"':"'")+site));
    assert.ok(line.indexOf('--site')>line.indexOf('tar'));
+   const helper=platform==='unix'?'test -x "$plugin/runtime/dot-mesh"':"runtime/dot-mesh.exe";
+   assert.ok(line.includes(helper));
+   assert.ok(line.indexOf(helper)<line.indexOf('--site'));
    assert.ok(line.indexOf('--site')<line.indexOf('plugin marketplace add'));
    assert.ok(line.includes(site+'/install/'));
   }

@@ -20,7 +20,7 @@ const failures = {
   turn_failed:'本轮未完成，请在电脑端查看原因。'
 };
 const uncertain = '未能确认结果，请先查看电脑端，避免重复发送。';
-export function createPhone({ origin, ui, store, socket, onPush, onUnpair, foreground, online = () => true }) {
+export function createPhone({ origin, ui, store, socket, onPush, onUnpair, foreground, online = () => true, direct }) {
   let pushRequest, pushOffered = false, pushEnabled = false, canCheckPush = false;
   let pushCheck, connectorVersion, deferredOffer;
 
@@ -386,7 +386,10 @@ export function createPhone({ origin, ui, store, socket, onPush, onUnpair, foreg
       render(pairing ? 'pairing' : 'offline', '请连接网络，恢复后将自动连接电脑。');
       return;
     }
-    channel = connect({ url: new URL('/ws', origin).href.replace(/^https:/, 'wss:'),
+    // Only the packaged app supplies an adapter. Web pages never discover
+    // one from globals, the network or a localhost port.
+    const adapter = isDevice() && typeof direct === 'function' ? direct : undefined;
+    channel = connect({ url: new URL('/ws', origin).href.replace(/^https:/, 'wss:'), direct: adapter,
       role: 'phone', socket, identity: (saved || pairing).identity,
       onError(reason) {
         lost();
@@ -406,7 +409,8 @@ export function createPhone({ origin, ui, store, socket, onPush, onUnpair, foreg
           client = crypto.randomUUID();
           challenge = data.challenge;
           if (pairing) await send({ type: 'pair', scope, secret: pairing.next });
-          else await send({ type: 'hello', scope: saved?.scope, images: isDevice(), perThread: isDevice(), live: isDevice() && typeof ui.live === 'function', progress: isDevice() && typeof ui.live === 'function', push: isDevice() && !!onPush, pushDeferred: isDevice() && !!onPush });
+          else await send({ type: 'hello', scope: saved?.scope, direct: typeof adapter === 'function' ? 'tailnet-v1' : undefined,
+            images: isDevice(), perThread: isDevice(), live: isDevice() && typeof ui.live === 'function', progress: isDevice() && typeof ui.live === 'function', push: isDevice() && !!onPush, pushDeferred: isDevice() && !!onPush });
           return;
         }
         if (!client || data.client !== client || data.challenge !== challenge) return;
@@ -450,6 +454,9 @@ export function createPhone({ origin, ui, store, socket, onPush, onUnpair, foreg
         }
         if (data.type === 'ready') {
           if (isDevice() !== (data.scope === scope)) return reset('授权范围不一致，请重新配对。');
+          if (isDevice() && data.direct === 'tailnet-v1' && typeof adapter === 'function') {
+            channel.enableDirect({ challenge, client, authorize: () => ticket === generation && isDevice() && connected });
+          }
           imageSupport = isDevice() && data.images === true;
           connected = true;
           lockNotice = false;

@@ -23,3 +23,12 @@ __pycache__/
 *.pyc
 .DS_Store
 Thumbs.db
+
+# The mobile client is private. Only the integration notes are public.
+/APP/*
+!/APP/README.md
+*.apk
+*.aab
+*.keystore
+*.jks
+*.dpapi

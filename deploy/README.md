@@ -2,6 +2,12 @@
 
 准备一个独立域名、手机信任的 TLS 证书、宿主机 Nginx，以及 Docker 或 Podman。手机网页、健康检查和 WebSocket 共用一个 HTTPS 站点。中转容器只在宿主机回环地址发布端口，公网只需开放 HTTPS。每个站点运行一个中转实例，配对双方必须连到同一进程。
 
+## 直连组件
+
+手机网页只需要 WebSocket 中继。P2P 还需要配套客户端和受限的临时节点授权，详见[接入说明](../APP/README.md)。手机客户端暂不开源。
+
+从 1.12.31 起，打包脚本还会构建桌面端网络辅助程序。请安装 Go 1.26.1 和 Python 3.10 或更高版本。推荐先运行 `python native/build.py --out build/native`，再设置 `export DOT_NATIVE_DIR="$PWD/build/native"`。请保留同目录生成的第三方许可文件。构建和安装不需要手机客户端源码。
+
 ## 1. 在本地打包
 
 在仓库根目录用 POSIX shell 执行。将文中的示例域名换成自己的域名。`DOT_ORIGIN` 填写浏览器实际显示的 HTTPS 站点源，非默认端口要保留，末尾不带斜线、路径或参数。换到部署主机或新终端后也要执行同一条 `export`。

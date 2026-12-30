@@ -23,6 +23,7 @@ function qrImage(payload) {
 }
 
 export async function startPairing(threadId, { origin, store, createCatalog, restored, ensureHost, onClose = () => {}, pushSender,
+  direct = async options => (await import('./desktop-direct.mjs')).createDesktopDirect(options),
   socket = url => new WebSocket(url, { perMessageDeflate: false, maxPayload: 65536, handshakeTimeout: 10000 })
 } = {}) {
   if (threadId != null && !validId(threadId)) throw Error('invalid_thread');
@@ -170,8 +171,9 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
     }).catch(() => { if (active()) stop('offline'); });
   }
 
-  function notifyReady() {
+  function notifyReady(mesh = false) {
     notify({ type: 'ready', connectorVersion, pushCheck:!!reminders, push:pushOffer, busy: tasks.size > 0, scope, active: view.selected, images: imageSupport,
+      direct: mesh ? 'tailnet-v1' : undefined,
       perThread, live, progress:progressEnabled, tasks: perThread ? Array.from(tasks.values(), taskState) : undefined });
   }
 
@@ -417,7 +419,7 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
       if (invitation) phase = connected ? 'offering' : 'connecting';
     }
     reset(false);
-    channel = connect({ url: endpoint.href, role: 'desktop', identity,
+    channel = connect({ url: endpoint.href, role: 'desktop', identity, direct,
       socket(url) { joining = true; return socket(url); },
       onError(reason) {
         reset(false);
@@ -465,7 +467,12 @@ export async function startPairing(threadId, { origin, store, createCatalog, res
             else pushOffer = await readPushOffer();
           }
           if (packet.challenge !== challenge || !online) return;
-          notifyReady();
+          const mesh = packet.direct === 'tailnet-v1' && typeof direct === 'function';
+          notifyReady(mesh);
+          if (mesh) channel.enableDirect({ challenge, client, authorize:() =>
+            generation === currentConnection && phase === 'paired' && online &&
+            client === packet.client && challenge === packet.challenge && isCurrent()
+          });
           showNextApproval();
           return;
         }
